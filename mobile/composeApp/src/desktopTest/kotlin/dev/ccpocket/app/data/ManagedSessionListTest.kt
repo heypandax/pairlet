@@ -52,10 +52,32 @@ class ManagedSessionListTest {
     }
 
     @Test
-    fun a_ready_agent_uses_the_fixed_managed_order_and_hides_outside_sessions_while_other_agents_stay_legacy() {
+    fun a_ready_agent_lists_only_managed_members_and_hides_outside_sessions_while_other_agents_stay_legacy() {
         val merged = mergeManagedSessions(legacy, list(member("c1"), member("c2")), both, dir)
         assertEquals(listOf("c1", "c2", "x1", "k1"), merged.rows.map { it.sessionId })
         assertTrue(merged.missing.isEmpty())
+    }
+
+    // 2026-11-29: "I keep losing the session I just used" — registration order buried a session the user was still
+    // working in under every newer one. Membership stays managed; the order is last activity, newest first.
+    @Test
+    fun rows_are_ordered_by_last_activity_not_registration_order() {
+        val m = list(
+            ManagedSessionEntry("new-idle", AgentKind.CLAUDE, availability = ManagedAvailability.AVAILABLE, summary = s("new-idle", modified = 10, cwd = "")),
+            ManagedSessionEntry("old-busy", AgentKind.CLAUDE, availability = ManagedAvailability.AVAILABLE, summary = s("old-busy", modified = 30, cwd = "")),
+            ManagedSessionEntry("gone", AgentKind.CLAUDE, availability = ManagedAvailability.MISSING, lastKnownTitle = "g", lastKnownModified = 20),
+        )
+        val merged = mergeManagedSessions(listOf(s("x1", AgentKind.CODEX, modified = 25), s("outside", modified = 99)), m, both, dir)
+        assertEquals(listOf("old-busy", "x1", "gone", "new-idle"), merged.rows.map { it.sessionId }, "one recency order across agents; outside stays hidden")
+    }
+
+    @Test
+    fun a_fresher_daemon_row_time_lifts_a_managed_row_whose_scan_lagged() {
+        // the managed read still carries the old mtime (7) for c1; the plain Sessions scan already saw today's turn
+        val merged = mergeManagedSessions(listOf(s("c1", modified = 50), s("c2", modified = 5)), list(member("c2"), member("c1")), both, dir)
+        assertEquals(listOf("c1", "c2"), merged.rows.map { it.sessionId })
+        assertEquals(50L, merged.rows.first().lastModified)
+        assertEquals("title c1", merged.rows.first().title, "only the time is taken from the daemon row")
     }
 
     @Test
@@ -99,7 +121,7 @@ class ManagedSessionListTest {
     fun the_same_id_under_two_ready_agents_is_two_rows_and_both_are_marked_group_unclear() {
         val m = list(member("dup", ambiguous = true), member("dup", AgentKind.CODEX, availability = ManagedAvailability.MISSING, ambiguous = true), codexReady = true)
         val merged = mergeManagedSessions(legacy, m, both, dir)
-        assertEquals(listOf("dup" to AgentKind.CLAUDE, "dup" to AgentKind.CODEX), merged.rows.filter { it.sessionId == "dup" }.map { it.sessionId to it.agent })
+        assertEquals(setOf("dup" to AgentKind.CLAUDE, "dup" to AgentKind.CODEX), merged.rows.filter { it.sessionId == "dup" }.map { it.sessionId to it.agent }.toSet())
         assertEquals(setOf("dup", "codex:dup"), merged.ambiguous)
         assertEquals(setOf("codex:dup"), merged.missing, "missing is keyed by agent + id, not by the bare id")
         assertEquals(merged.rows.size, merged.rows.map { it.managedRowKey() }.toSet().size, "row keys stay unique for lazy lists")

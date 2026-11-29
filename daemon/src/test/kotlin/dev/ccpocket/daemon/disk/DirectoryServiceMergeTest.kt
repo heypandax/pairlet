@@ -183,6 +183,66 @@ class DirectoryServiceMergeTest {
         assertEquals(false, expired.executingAuthoritative, "expiry remains explicitly non-authoritative")
     }
 
+    // 2026-11-29: an idle terminal Claude appended bookkeeping to a session whose last turn ended 3 days
+    // earlier; the fresh mtime made it the project's "running" row. Conversation activity decides now.
+    @Test
+    fun a_finished_terminal_turn_is_not_running_however_recently_bookkeeping_touched_the_file() {
+        val ended = "2026-11-26T18:55:04.067Z"
+        val endedAt = java.time.Instant.parse(ended).toEpochMilli()
+        val transcript = projects.resolve("terminal").also { it.createDirectories() }.resolve("old-sid.jsonl")
+        transcript.writeText(
+            listOf(
+                """{"type":"user","cwd":"$link","timestamp":"2026-11-26T18:51:34.000Z","message":{"content":"review the MRs"}}""",
+                """{"type":"assistant","timestamp":"2026-11-26T18:55:04.049Z","message":{"stop_reason":"end_turn","content":[]}}""",
+                """{"type":"system","subtype":"turn_duration","timestamp":"$ended","durationMs":209980}""",
+                """{"type":"system","subtype":"away_summary","timestamp":"2026-11-29T06:51:00.000Z"}""",
+                """{"type":"cost-state","sessionId":"old-sid","totalCostUSD":1.0}""",
+                """{"type":"atis-latch","atis":"","sessionId":"old-sid"}""",
+            ).joinToString("\n") + "\n",
+        )
+        val touchedAt = endedAt + 3 * 86_400_000L
+        Files.setLastModifiedTime(transcript, FileTime.fromMillis(touchedAt))
+        val svc = service(liveClaudeCwds = { setOf(work.toRealPath().toString()) }, nowMillis = { touchedAt + 1_000 })
+
+        val row = svc.listDirectories(null).single()
+        assertEquals(false, row.executing, "bookkeeping and idle notes are not a turn")
+        assertEquals(false, row.activeSessions.single().executing)
+    }
+
+    @Test
+    fun the_external_row_is_the_transcript_whose_conversation_moved_last_not_the_newest_mtime() {
+        val dir = projects.resolve("terminal").also { it.createDirectories() }
+        val now = java.time.Instant.parse("2026-11-29T06:52:00.000Z").toEpochMilli()
+        // a finished old session, its mtime freshly bumped by bookkeeping
+        dir.resolve("old-sid.jsonl").writeText(
+            listOf(
+                """{"type":"user","cwd":"$link","timestamp":"2026-11-26T18:51:34.000Z","message":{"content":"old work"}}""",
+                """{"type":"system","subtype":"turn_duration","timestamp":"2026-11-26T18:55:04.067Z"}""",
+                """{"type":"cost-state","sessionId":"old-sid"}""",
+            ).joinToString("\n") + "\n",
+        )
+        Files.setLastModifiedTime(dir.resolve("old-sid.jsonl"), FileTime.fromMillis(now - 1_000))
+        // Several idle files can all receive maintenance writes after the active file.
+        repeat(5) { i ->
+            val idle = Files.copy(dir.resolve("old-sid.jsonl"), dir.resolve("idle-$i.jsonl"))
+            Files.setLastModifiedTime(idle, FileTime.fromMillis(now - 2_000))
+        }
+        // the session a terminal Claude is really working in: mid-turn, written 10 s ago
+        dir.resolve("live-sid.jsonl").writeText(
+            listOf(
+                """{"type":"user","cwd":"$link","timestamp":"2026-11-29T06:51:40.000Z","message":{"content":"current work"}}""",
+                """{"type":"assistant","timestamp":"2026-11-29T06:51:50.000Z","message":{"stop_reason":"tool_use","content":[]}}""",
+            ).joinToString("\n") + "\n",
+        )
+        Files.setLastModifiedTime(dir.resolve("live-sid.jsonl"), FileTime.fromMillis(now - 10_000))
+        val svc = service(liveClaudeCwds = { setOf(work.toRealPath().toString()) }, nowMillis = { now })
+
+        val active = svc.listDirectories(null).single().activeSessions.single()
+        assertEquals("live-sid", active.sessionId)
+        assertTrue(active.executing)
+        assertEquals(false, active.executingAuthoritative)
+    }
+
     @Test
     fun external_codex_process_promotes_its_newest_rollout_to_an_active_session() {
         val summary = SessionSummary(

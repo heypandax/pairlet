@@ -27,10 +27,70 @@ import kotlin.io.path.isDirectory
 object TranscriptScanner {
     private val log = logger("TranscriptScanner")
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    const val LIVE_WINDOW_MS = 20_000L // transcript touched within this window = a session running right now
+    const val LIVE_WINDOW_MS = 20_000L // conversation written within this window = a session running right now
+    private const val ACTIVITY_TAIL_BYTES = 64L * 1024
+    private const val ACTIVITY_TAIL_MAX_BYTES = 4L * 1024 * 1024
 
     /** What "now" is for the [LIVE_WINDOW_MS] test. A seam so a test can age a remembered row without sleeping. */
     internal var clock: () -> Long = System::currentTimeMillis
+
+    /**
+     * When a transcript's CONVERSATION last moved, and whether that last move closed the turn.
+     *
+     * The file's mtime is not that. Claude appends untimestamped bookkeeping (`cost-state`, `last-prompt`,
+     * `atis-latch`, `session-owner`, `mode`, …) and timestamped idle-time `system` notes (`away_summary`,
+     * `informational`) to transcripts that finished days ago — a terminal Claude sitting idle in the project
+     * touched a session whose last turn ended 3 days earlier, and the phone listed it as running
+     * (2026-11-29). Only conversation records count; of the `system` ones only `turn_duration`, which is
+     * itself the end-of-turn marker. A final assistant message with a terminal stop reason ends the turn too
+     * (older CLIs write no `turn_duration`).
+     */
+    data class Activity(val atMillis: Long, val turnEnded: Boolean)
+
+    private val CONVERSATION_TYPES = setOf("user", "assistant", "progress", "attachment", "queue-operation")
+
+    /** [Activity] of one record, or null when it is not conversation (bookkeeping, idle notes, no timestamp). */
+    internal fun activityOf(obj: JsonObject): Activity? {
+        val type = obj.str("type") ?: return null
+        val ended = when (type) {
+            "system" -> if (obj.str("subtype") == "turn_duration") true else return null
+            "assistant" -> (obj["message"] as? JsonObject)?.str("stop_reason")
+                .let { it != null && it != "tool_use" && it != "pause_turn" }
+            in CONVERSATION_TYPES -> false
+            else -> return null
+        }
+        val at = obj.str("timestamp")?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: return null
+        return Activity(at, ended)
+    }
+
+    /** [Activity] from the transcript's tail only (the directory refresh calls this every few seconds on live
+     *  projects — never a whole multi-MB read). Widens the window while no conversation record is found, so a
+     *  single large assistant record cannot hide the answer. Null when none is found or the file is unreadable. */
+    fun activity(file: Path): Activity? = runCatching { readTailActivity(file) }.getOrNull()
+
+    private fun readTailActivity(file: Path): Activity? = Files.newByteChannel(file).use { ch ->
+        val size = ch.size()
+        var window = ACTIVITY_TAIL_BYTES
+        var found: Activity? = null
+        while (found == null) {
+            val start = (size - window).coerceAtLeast(0L)
+            val buf = java.nio.ByteBuffer.allocate((size - start).toInt())
+            ch.position(start)
+            while (buf.hasRemaining() && ch.read(buf) >= 0) Unit
+            val lines = String(buf.array(), 0, buf.position(), Charsets.UTF_8).split('\n')
+            // the first line of a partial window may be cut mid-record: it simply fails to parse
+            for (i in lines.indices.reversed()) {
+                val line = lines[i].trim()
+                if (line.isEmpty()) continue
+                val obj = runCatching { json.parseToJsonElement(line) }.getOrNull() as? JsonObject ?: continue
+                found = activityOf(obj) ?: continue
+                break
+            }
+            if (start == 0L || window >= ACTIVITY_TAIL_MAX_BYTES) break
+            window *= 4
+        }
+        found
+    }
 
     fun scan(dir: Path): List<SessionSummary> = scanDetailed(dir).items
 
@@ -92,17 +152,18 @@ object TranscriptScanner {
         val size = attrs?.size() ?: -1L
         listCache.get(file, stamp)?.takeIf { it.size == size }?.let { hit ->
             val row = hit.summary ?: return null
-            return row.copy(live = clock() - row.lastModified < LIVE_WINDOW_MS)
+            return row.copy(live = !hit.turnEnded && clock() - row.lastModified < LIVE_WINDOW_MS)
         }
         onRead(size.coerceAtLeast(0L))
-        val fresh = summarize(file)
-        if (fresh == null || fresh.firstPrompt.length <= LIST_MEMO_PROMPT_MAX) listCache.put(file, stamp, Listed(fresh, size))
+        var ended = false
+        val fresh = summarize(file) { ended = it }
+        if (fresh == null || fresh.firstPrompt.length <= LIST_MEMO_PROMPT_MAX) listCache.put(file, stamp, Listed(fresh, size, ended))
         return fresh
     }
 
     /** A remembered listing row: the summary — null when the transcript carries no prompt and no title, which
      *  is remembered too, or every listing would re-read each such file — and the size it was read at. */
-    private class Listed(val summary: SessionSummary?, val size: Long)
+    private class Listed(val summary: SessionSummary?, val size: Long, val turnEnded: Boolean = false)
 
     /** Land one ledger edge on the CHILD row. The original keeps a clean summary: clients derive "this
      *  one was superseded" by looking for a peer that names it, so nothing has to be written twice. */
@@ -112,7 +173,7 @@ object TranscriptScanner {
         else -> s
     }
 
-    fun summarize(file: Path): SessionSummary? {
+    fun summarize(file: Path, onTurnEnded: (Boolean) -> Unit = {}): SessionSummary? {
         val sessionId = file.fileName.toString().removeSuffix(".jsonl")
         var firstPrompt: String? = null
         var cwd: String? = null
@@ -142,6 +203,7 @@ object TranscriptScanner {
         var userCount = 0
         var sourceRows = 0L
         var failedRows = 0L
+        var activity: Activity? = null // the last conversation record — see [Activity]
 
         file.bufferedReader().useLines { lines ->
             for (raw in lines) {
@@ -156,6 +218,7 @@ object TranscriptScanner {
                     fbVersion = obj.str("version")
                 }
                 if (awaitingMovedBranch) obj.str("gitBranch")?.let { relocatedBranch = it; awaitingMovedBranch = false }
+                activityOf(obj)?.let { activity = it }
                 when (obj.str("type")) {
                     // claude re-stamps the same destination at session end: only a NEW destination resets the branch
                     ProjectPaths.RELOCATED_TYPE -> obj.str(ProjectPaths.RELOCATED_CWD)?.let {
@@ -187,7 +250,11 @@ object TranscriptScanner {
             metrics = SafeMetrics(totalCount = sourceRows, failedCount = failedRows,
                 returnedCount = userCount.toLong(), resultQuality = dev.ccpocket.observability.ResultQuality.PARTIAL))
         if (firstPrompt == null && aiTitle == null && customTitle == null && lastPrompt == null) return null
-        val mtime = file.getLastModifiedTime().toMillis()
+        // last ACTIVITY, not the file's mtime (see [Activity]); a transcript with no timestamped conversation
+        // record (a bare slash-command session) keeps the mtime it always had
+        val mtime = activity?.atMillis ?: file.getLastModifiedTime().toMillis()
+        val turnEnded = activity?.turnEnded == true
+        onTurnEnded(turnEnded)
         val fp = firstPrompt ?: lastPrompt ?: ""
         // the user's rename beats the AI's guess beats the first prompt (issue #14)
         val title = customTitle?.takeIf { it.isNotBlank() }
@@ -203,7 +270,7 @@ object TranscriptScanner {
             lastModified = mtime,
             gitBranch = if (relocatedCwd != null) relocatedBranch ?: gitBranch ?: fbGitBranch else gitBranch ?: fbGitBranch,
             version = version ?: fbVersion,
-            live = clock() - mtime < LIVE_WINDOW_MS,
+            live = !turnEnded && clock() - mtime < LIVE_WINDOW_MS,
             model = model,
         )
     }

@@ -1,6 +1,5 @@
-What's new in 2.6.6
-- Fixed larger video uploads that always failed. The progress bar now shows how much your computer has received.
-- Fixed sending 3 or more photos at once, where only the first 2 arrived. Up to 4 photos now send together.
-- A video that cannot be picked now shows an error instead of disappearing silently.
+What's new in 2.6.7
 
-The video upload fix also needs the latest Pairlet on your computer.
+• Swipe from the left edge to go back from a conversation and keep your draft.
+• Find recently active sessions near the top of the list. Finished terminal sessions show a more accurate activity status.
+• Read Markdown tables containing links without overlapping columns.

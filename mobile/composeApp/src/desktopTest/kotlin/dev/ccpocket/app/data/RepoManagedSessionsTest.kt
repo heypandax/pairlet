@@ -116,19 +116,20 @@ class RepoManagedSessionsTest {
     // ── capability present ─────────────────────────────────────────────────────────────────────────────
 
     @Test
-    fun a_ready_agent_renders_from_the_managed_list_in_fixed_order_while_others_stay_legacy() {
+    fun a_ready_agent_renders_managed_members_by_recency_while_others_stay_legacy() {
         answer = { f -> if (f is ListManagedSessions) readyState(f.requestId, 1, "c1", "c2") else null }
         capable()
         repo.receiveForTest(Sessions(dir, legacyRows, groups = emptyList()))
-        assertEquals(listOf("c1", "c2", "x1"), listed(), "outside session hidden, Claude in managed order, Codex legacy")
+        assertEquals(listOf("c1", "c2", "x1"), listed(), "outside session hidden, Claude members (tied at 7) in managed order, Codex legacy")
         assertTrue(repo.managedImportAvailable())
         val req = lastListRequest()
         assertTrue(req.allAgents && req.agent == null && req.cursor == null, "first page of an all-agents read: $req")
         assertEquals(dir, repo.sessions.first().cwd, "a managed row's empty cwd resolves to the canonical project")
 
-        // an outside terminal touches c2 and starts another session: legacy order changes, managed order does not
+        // an outside terminal touches c2 and starts another session: the new session stays out (membership is managed),
+        // but c2 really was just active — it moves to the top at once, before the managed re-read catches up
         repo.receiveForTest(Sessions(dir, listOf(s("outside2", modified = 20), s("c2", modified = 19)) + legacyRows, groups = emptyList()))
-        assertEquals(listOf("c1", "c2", "x1"), listed())
+        assertEquals(listOf("c2", "c1", "x1"), listed())
     }
 
     @Test
@@ -193,7 +194,7 @@ class RepoManagedSessionsTest {
         }
         capable()
         repo.receiveForTest(Sessions(dir, legacyRows, groups = emptyList()))
-        assertEquals(listOf("c1", "gone", "x1"), listed())
+        assertEquals(listOf("c1", "x1", "gone"), listed(), "no last-known time: the missing member sinks below dated rows")
         assertEquals(setOf("gone"), repo.managedMissing.value)
     }
 

@@ -39,6 +39,33 @@ class FeishuMessageTextTest {
         assertEquals("[audit_log]", FeishuMessageText.plainText("audit_log", "{}"))
     }
 
+    /** A quoted card (CI / alert bots) must reach the model as its words, not a bare `[卡片]`. */
+    @Test
+    fun quoted_card_degraded_form_is_read_line_by_line() {
+        val content = """{"title":"iOS 构建失败","elements":[[{"tag":"text","text":"错误："},{"tag":"text","text":"No space left on device"}],[{"tag":"a","text":"查看日志","href":"https://ci.example/job/1?token=abc"}],[{"tag":"at","user_id":"ou_x","user_name":"Panda"},{"tag":"text","text":" 请处理"}],[{"tag":"button","text":"重试"}]]}"""
+        val out = FeishuMessageText.plainText("interactive", content)
+        assertEquals("[卡片]\niOS 构建失败\n错误：No space left on device\n查看日志\n@Panda  请处理\n重试", out)
+        assertTrue("token=abc" !in out, "link URLs must not leak into the prompt: $out")
+    }
+
+    @Test
+    fun quoted_card_raw_json_reads_header_and_text_nodes() {
+        val content = """{"schema":"2.0","header":{"title":{"tag":"plain_text","content":"构建 #42"}},"body":{"elements":[{"tag":"markdown","content":"**状态**：失败"},{"tag":"column_set","columns":[{"tag":"column","elements":[{"tag":"div","text":{"tag":"lark_md","content":"磁盘剩余 0B"}}]}]},{"tag":"button","text":{"tag":"plain_text","content":"重试"},"url":"https://x","value":{"text":"hidden callback data"}}]}}"""
+        assertEquals("[卡片]\n构建 #42\n**状态**：失败\n磁盘剩余 0B\n重试", FeishuMessageText.plainText("interactive", content))
+    }
+
+    @Test
+    fun quoted_card_unknown_or_broken_falls_back_and_is_capped() {
+        assertEquals("[卡片]", FeishuMessageText.plainText("interactive", "{}"))
+        assertEquals("[卡片]", FeishuMessageText.plainText("interactive", "not json{"))
+        assertEquals("[卡片]", FeishuMessageText.plainText("interactive", null))
+        val huge = """{"elements":[[{"tag":"text","text":"${"x".repeat(10_000)}"}]]}"""
+        val out = FeishuMessageText.plainText("interactive", huge)
+        assertTrue(out.length < 4_100 && out.endsWith("已截断）"), "len=${out.length}")
+        // a card is quote context only — never an instruction
+        assertEquals(null, FeishuMessageText.inboundText("interactive", huge))
+    }
+
     /** inboundText is the INSTRUCTION reader — the regression that made a bullet-list @mention vanish. */
     @Test
     fun inbound_reads_text_and_post_alike() {

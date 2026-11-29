@@ -51,7 +51,54 @@ internal object FeishuMessageText {
     fun plainText(msgType: String?, content: String?): String = when (msgType) {
         "text" -> textField(content) ?: PLACEHOLDER_OTHER
         "post" -> richPostText(content).ifBlank { placeholderFor("post") }
+        "interactive" -> cardText(content).let { if (it.isBlank()) placeholderFor(msgType) else "${placeholderFor(msgType)}\n$it" }
         else -> placeholderFor(msgType)
+    }
+
+    /**
+     * Readable text of an `interactive` card, so a quoted CI/alert card reaches the model as its words rather
+     * than a bare `[卡片]`. Two shapes arrive here and both are handled by the same walk:
+     *  - the DEGRADED form `im/v1/messages/{id}` returns by default — `{"title":"…","elements":[[{"tag":"text",
+     *    "text":"…"},{"tag":"a","text":"…","href":"…"}],…]}`, one inner array per line;
+     *  - the RAW card JSON (v1 / v2) — `header.title.content`, `{"tag":"markdown"|"lark_md"|"plain_text",
+     *    "content":"…"}` text nodes nested anywhere under `elements` / `body` / `columns`.
+     * Links keep their label only (URLs are noise and may carry tokens); output is capped so one giant card
+     * cannot flood the prompt. Unknown shapes degrade to "" → the caller falls back to `[卡片]`.
+     */
+    private fun cardText(content: String?): String = runCatching {
+        val root = json.parseToJsonElement(content ?: return "")
+        val out = StringBuilder()
+        collectCard(root, out)
+        val text = out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        if (text.length <= MAX_CARD_CHARS) text else text.take(MAX_CARD_CHARS) + "\n…（卡片内容过长，已截断）"
+    }.getOrDefault("")
+
+    private fun collectCard(el: JsonElement, out: StringBuilder) {
+        when (el) {
+            is JsonObject -> {
+                val tag = (el["tag"] as? JsonPrimitive)?.contentOrNull
+                when (tag) {
+                    "at" -> out.append('@').append((el["user_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).append(' ')
+                    "img" -> out.append("[图片]")
+                    "hr" -> out.append('\n')
+                }
+                (el["title"] as? JsonPrimitive)?.contentOrNull?.let { if (it.isNotBlank()) out.append(it).append('\n') }
+                // degraded-form inline run: runs of one line are concatenated as-is (Feishu splits on styling)
+                (el["text"] as? JsonPrimitive)?.contentOrNull?.let { if (tag != "at") out.append(it) }
+                // raw-card text node: each is its own block
+                (el["content"] as? JsonPrimitive)?.contentOrNull?.let { if (it.isNotBlank()) out.append('\n').append(it).append('\n') }
+                for (key in CARD_CHILD_FIELDS) {
+                    val child = el[key]
+                    if (child is JsonObject || child is JsonArray) collectCard(child, out)
+                }
+            }
+            is JsonArray -> {
+                el.forEach { collectCard(it, out) }
+                // an array of inline runs is one line in the degraded form
+                if (el.isNotEmpty() && el.all { it is JsonObject } && !out.endsWith('\n')) out.append('\n')
+            }
+            else -> {}
+        }
     }
 
     private fun textField(content: String?): String? = runCatching {
@@ -102,4 +149,6 @@ internal object FeishuMessageText {
     }
 
     private const val PLACEHOLDER_OTHER = "[非文本消息]"
+    private val CARD_CHILD_FIELDS = listOf("header", "title", "body", "elements", "columns", "fields", "text", "actions", "footer")
+    private const val MAX_CARD_CHARS = 4_000
 }

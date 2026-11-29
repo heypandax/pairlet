@@ -35,7 +35,9 @@ class DirectoryService(
 ) {
     private val recents = LinkedHashSet<String>()
 
-    private companion object { const val ACTIVE_WINDOW_MS = 30_000L } // wrote within 30s = actively executing
+    private companion object {
+        const val ACTIVE_WINDOW_MS = 30_000L // conversation written within 30s = actively executing
+    }
 
     private fun scanSource(backend: dev.ccpocket.observability.AgentBackendLabel,
         read: () -> Map<String, Long>): Map<String, Long> = runCatching(read).onFailure { error ->
@@ -257,15 +259,21 @@ class DirectoryService(
                 // legacy single-active heuristic, kept as a fallback when the daemon doesn't own that session.
                 // The filename-stem check skips the summarize entirely in the common case (the newest
                 // transcript IS a daemon session), which would otherwise re-parse a growing file per call.
-                val newestSid = newest.fileName?.toString()?.removeSuffix(".jsonl")
-                val external = if (osOpen && daemonLive.none { it.sessionId == newestSid }) {
-                    runCatching { TranscriptScanner.summarize(newest) }.getOrNull()
+                // "Newest" is by CONVERSATION activity, not mtime: an idle terminal Claude keeps appending
+                // bookkeeping to old transcripts (TranscriptScanner.Activity), which made a 3-day-old finished
+                // session this project's running row. Only a live dir pays for the few tail reads.
+                val candidate = if (osOpen) externalCandidate(newest.parent, newest, mtime) else null
+                val candidateSid = candidate?.first?.fileName?.toString()?.removeSuffix(".jsonl")
+                val external = if (candidate != null && daemonLive.none { it.sessionId == candidateSid }) {
+                    val file = candidate.first
+                    var ended = false
+                    runCatching { TranscriptScanner.summarize(file) { ended = it } }.getOrNull()
                         ?.takeIf { s -> daemonLive.none { it.sessionId == s.sessionId } }
                         ?.let {
                             ActiveSession(
                                 it.sessionId,
                                 it.title,
-                                executing = now - mtime < ACTIVE_WINDOW_MS,
+                                executing = !ended && now - it.lastModified < ACTIVE_WINDOW_MS,
                                 gitBranch = it.gitBranch,
                                 executingAuthoritative = false,
                             )
@@ -295,6 +303,26 @@ class DirectoryService(
             // keep the newest entry per cwd — canonical, since two project dirs can record variant
             // spellings of one real dir (e.g. a claude launched via a symlinked path)
             .distinctBy { ProjectPaths.canonicalKey(it.path) }
+    }
+
+    /** Search newest writes first. Once even the next file's mtime predates the best activity,
+     *  older files cannot win under the normal append-only transcript clock. */
+    private fun externalCandidate(projectDir: Path, newest: Path, newestMtime: Long): Pair<Path, Long> {
+        val recent = runCatching {
+            Files.newDirectoryStream(projectDir, "*.jsonl").use { files ->
+                files.mapNotNull { file -> runCatching { file to file.getLastModifiedTime().toMillis() }.getOrNull() }
+                    .sortedByDescending { it.second }
+            }
+        }.getOrDefault(emptyList())
+        var best: Pair<Path, Long>? = null
+        for ((file, mtime) in recent) {
+            if (best != null && mtime < best.second) break
+            val activityTime = TranscriptScanner.activity(file)?.atMillis
+                ?: runCatching { TranscriptScanner.summarize(file)?.lastModified }.getOrNull()
+                ?: continue
+            if (best == null || activityTime > best.second) best = file to activityTime
+        }
+        return best ?: (newest to newestMtime)
     }
 
     /** The dir's home `cwd` (from its newest transcript — [ProjectPaths.homeCwd], which honours a session that
