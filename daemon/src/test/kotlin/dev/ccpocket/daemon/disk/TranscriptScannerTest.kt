@@ -40,6 +40,50 @@ class TranscriptScannerTest {
         assertEquals("2.1.165", s.version)
     }
 
+    // 2026-11-29: Claude appends bookkeeping (no timestamp) and idle `system` notes to finished transcripts.
+    // Neither is activity: the row keeps the time its conversation last moved and is not live.
+    @Test
+    fun last_activity_comes_from_conversation_records_not_bookkeeping_or_idle_notes() {
+        val f = Files.createTempDirectory("ccp-scan").resolve("done.jsonl")
+        f.writeText(
+            listOf(
+                """{"type":"user","cwd":"/repo","timestamp":"2026-11-26T18:51:34.000Z","message":{"role":"user","content":"review"}}""",
+                """{"type":"assistant","timestamp":"2026-11-26T18:55:04.049Z","message":{"stop_reason":"end_turn","content":[]}}""",
+                """{"type":"system","subtype":"turn_duration","timestamp":"2026-11-26T18:55:04.067Z"}""",
+                """{"type":"system","subtype":"away_summary","timestamp":"2026-11-29T06:51:00.000Z"}""",
+                """{"type":"custom-title","customTitle":"renamed","timestamp":"2026-11-29T06:51:10.000Z"}""",
+                """{"type":"cost-state","totalCostUSD":1.0}""",
+                """{"type":"atis-latch","atis":""}""",
+            ).joinToString("\n"),
+        )
+        val ended = java.time.Instant.parse("2026-11-26T18:55:04.067Z").toEpochMilli()
+        Files.setLastModifiedTime(f, FileTime.fromMillis(System.currentTimeMillis()))
+        val saved = TranscriptScanner.clock
+        try {
+            TranscriptScanner.clock = { ended + 1_000 } // a second after the end: the window alone would say live
+            val s = assertNotNull(TranscriptScanner.summarize(f))
+            assertEquals(ended, s.lastModified, "recency is the last conversation record")
+            assertFalse(s.live, "a turn_duration record ends the turn")
+            assertEquals(TranscriptScanner.Activity(ended, turnEnded = true), TranscriptScanner.activity(f))
+        } finally { TranscriptScanner.clock = saved }
+    }
+
+    @Test
+    fun a_mid_turn_tail_is_activity_and_a_huge_last_record_does_not_hide_it() {
+        val f = Files.createTempDirectory("ccp-scan").resolve("mid.jsonl")
+        val big = "x".repeat(300_000) // wider than the first tail window
+        f.writeText(
+            listOf(
+                """{"type":"user","cwd":"/repo","timestamp":"2026-11-29T06:51:40.000Z","message":{"role":"user","content":"go"}}""",
+                """{"type":"assistant","timestamp":"2026-11-29T06:51:50.000Z","message":{"stop_reason":"tool_use","content":[{"type":"text","text":"$big"}]}}""",
+                """{"type":"last-prompt","lastPrompt":"go"}""",
+            ).joinToString("\n") + "\n",
+        )
+        val a = assertNotNull(TranscriptScanner.activity(f))
+        assertEquals(java.time.Instant.parse("2026-11-29T06:51:50.000Z").toEpochMilli(), a.atMillis)
+        assertFalse(a.turnEnded, "tool_use: the turn is still going")
+    }
+
     @Test
     fun a_relocated_transcript_reports_where_it_lives_now_and_the_branch_there() {
         // Claude Code ≥ 2.1.169 moved this session from /repo into a worktree (ProjectPaths.homeCwd). The first

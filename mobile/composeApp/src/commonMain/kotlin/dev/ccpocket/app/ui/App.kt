@@ -341,7 +341,11 @@ fun App(scope: CoroutineScope) {
     dev.ccpocket.app.SystemBackHandler(
         enabled = repo.sessionActive.value && (repo.convoId.value != null || repo.sessionsDir.value != null),
     ) {
-        if (repo.convoId.value != null) repo.backToBrowse() else repo.backToDirectories()
+        if (repo.convoId.value != null) {
+            // same as the chat header's ←: a swipe-back must not drop what is typed in the composer
+            repo.composerProbe?.invoke()?.let { repo.saveDraft(repo.workdir.value, it.text) }
+            repo.backToBrowse()
+        } else repo.backToDirectories()
     }
     // registered after the content handler so it wins (LIFO) while a fleet overlay is up
     dev.ccpocket.app.SystemBackHandler(enabled = fleetOpen || inboxOpen) {

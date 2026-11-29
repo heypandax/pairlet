@@ -75,9 +75,14 @@ data class ManagedAccepted(
  *
  * - No managed list, or no agent READY → exactly [legacy] (the same instance), so a daemon without the capability — or an
  *   agent not migrated yet — renders precisely what it did before.
- * - Otherwise READY agents come from [managed] in its fixed order (the daemon's, never re-sorted by mtime), followed by the
- *   legacy rows of every other agent in their usual order. A member without a live scan row is rebuilt from its last-known
- *   display fields and filed under [ManagedSessionEntry.group].
+ * - Otherwise READY agents' rows come from [managed] (membership: outside sessions stay out), joined by the legacy rows
+ *   of every other agent. A member without a live scan row is rebuilt from its last-known display fields and filed
+ *   under [ManagedSessionEntry.group].
+ * - The joined rows are ordered by last activity, newest first ([SessionSummary.lastModified], the transcript's mtime —
+ *   roughly when its last turn ended). The daemon's persisted order is registration order: a week-old session the user
+ *   kept working in today stayed buried under every newer one, and "I can't find the one I just used" was the
+ *   complaint (2026-11-29). Ties keep the daemon's order (the sort is stable). Running/attention rows are lifted into
+ *   the Active section downstream regardless.
  */
 fun mergeManagedSessions(
     legacy: List<SessionSummary>,
@@ -109,10 +114,16 @@ fun mergeManagedSessions(
         val key = managedRowKeyOf(agent, e.sessionId)
         if (e.isMissing()) missing += key
         if (e.groupAmbiguous) ambiguous += key
-        val path = daemonRows[key]?.cwd?.takeIf { it.isNotBlank() } ?: workdir
+        val daemonRow = daemonRows[key]
+        val path = daemonRow?.cwd?.takeIf { it.isNotBlank() } ?: workdir
         val live = e.summary
-        // a live summary is authoritative; the last-known fields are only the fallback for a row without one
-        if (live != null) live.copy(agent = agent, group = e.group ?: live.group, cwd = live.cwd.ifBlank { path })
+        // a live summary is authoritative; the last-known fields are only the fallback for a row without one. Its time
+        // may lag, though: the daemon reuses a managed scan for 10 s and only re-reads on a revision change, while the
+        // plain Sessions rows are a fresh scan — the newer of the two is when the session was really last active.
+        if (live != null) live.copy(
+            agent = agent, group = e.group ?: live.group, cwd = live.cwd.ifBlank { path },
+            lastModified = maxOf(live.lastModified, daemonRow?.lastModified ?: 0L),
+        )
         else SessionSummary(
             sessionId = e.sessionId,
             title = e.lastKnownTitle?.takeIf { it.isNotBlank() } ?: e.sessionId,
@@ -127,7 +138,8 @@ fun mergeManagedSessions(
     val others = legacy.filter { (it.agent ?: AgentKind.CLAUDE) !in ready || it.managedRowKey() in keepFromDaemon }
     // one row per (agent, id): the same native id under two agents is two sessions, and a duplicated key would crash
     // a lazy list natively — lists key rows by [managedRowKey] for exactly this reason
-    return MergedSessions((fromManaged + others).distinctBy { it.managedRowKey() }, missing, ambiguous = ambiguous)
+    val rows = (fromManaged + others).distinctBy { it.managedRowKey() }.sortedByDescending { it.lastModified }
+    return MergedSessions(rows, missing, ambiguous = ambiguous)
 }
 
 /** Daemon refusal code → client error. Unknown codes are [ManagedSessionsError.INTERNAL]. */

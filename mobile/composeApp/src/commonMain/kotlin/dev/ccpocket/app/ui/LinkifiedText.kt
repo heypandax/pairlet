@@ -260,11 +260,15 @@ fun LinkifiedText(
     val muted = Tok.muted
     LaunchedEffect(target) { if (target != null) { delay(350); shown = target } }
     LaunchedEffect(target, overChip) { if (target == null && !overChip) { delay(150); if (target == null && !overChip) shown = null } }
-    Box {
+    // The caller's modifier belongs on the OUTERMOST node: parent-data modifiers such as RowScope.weight
+    // only reach the parent layout from a direct child. Put on the inner Text, a table cell that gained a
+    // link lost its weight — the Row measured it unweighted, crushing one column to a glyph wide while the
+    // next painted over the whole row. The Box hugs the Text, so padding/size still frame the text alike.
+    Box(modifier) {
         Text(
             styledText, color = color, fontSize = fontSize, fontWeight = fontWeight, lineHeight = lineHeight,
             onTextLayout = { lay = it },
-            modifier = modifier
+            modifier = Modifier
                 .drawBehind {
                     val lr = lay ?: return@drawBehind
                     val fx = PathEffect.dashPathEffect(floatArrayOf(2f, 4f), 0f)
