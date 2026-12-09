@@ -37,6 +37,10 @@ class BackgroundJobRegistry {
         // launched with run_in_background (bg Bash always; a sub-agent can be too): its tool_result is
         // only the launch ack — completion arrives via the system task_* events instead
         val background: Boolean = false,
+        // A plain shell process (bg Bash / Monitor) that the model already authorized at launch: once
+        // running it can only print, never send another tool-permission request. Anything we cannot
+        // positively classify (sub-agents, workflows, an unknown task_type) is NOT inert.
+        val permissionInert: Boolean = false,
     ) { val diagnostic = Diagnostics.begin(ErrorPath.BACKGROUND)?.also { it.stage(Stage.EXECUTE) } }
 
     private val jobs = LinkedHashMap<String, Job>()    // keyed by tool_use id (insertion-ordered)
@@ -62,7 +66,7 @@ class BackgroundJobRegistry {
         when (name) {
             "Bash" -> if (id != null) {
                 if (input.flag("run_in_background")) {
-                    putNew(id, JobKind.BASH_BACKGROUND, input.str("command")?.summary() ?: "background shell", now, background = true); return true
+                    putNew(id, JobKind.BASH_BACKGROUND, input.str("command")?.summary() ?: "background shell", now, background = true, permissionInert = true); return true
                 }
                 rememberForeground(id) // fg run — its completion-time task_* events must not mint a job
             }
@@ -73,7 +77,7 @@ class BackgroundJobRegistry {
                 putNew(id, JobKind.SUBAGENT, label.summary(), now, background = input.flag("run_in_background")); return true
             }
             "Monitor" -> if (id != null) {
-                putNew(id, JobKind.MONITOR, (input.str("description") ?: input.str("command") ?: "monitor").summary(), now); return true
+                putNew(id, JobKind.MONITOR, (input.str("description") ?: input.str("command") ?: "monitor").summary(), now, permissionInert = true); return true
             }
             "KillShell", "KillBash" -> {
                 val sid = input.str("shell_id") ?: input.str("bash_id") ?: input.str("task_id") ?: return false
@@ -118,7 +122,7 @@ class BackgroundJobRegistry {
         val existing = jobs[key]
         if (existing != null) { existing.lastUpdate = now; return false } // the tool_use already created it
         // a task_started-born job by definition completes via later task_* events, never a tool_result
-        putNew(key, kindOf(taskType), description?.summary() ?: "background task", now, background = true)
+        putNew(key, kindOf(taskType), description?.summary() ?: "background task", now, background = true, permissionInert = isShellTaskType(taskType))
         return true
     }
 
@@ -186,6 +190,14 @@ class BackgroundJobRegistry {
 
     fun hasRunning(): Boolean = synchronized(this) { jobs.values.any { it.status == JobStatus.RUNNING } }
 
+    /** A RUNNING job that may still emit its own tool-permission requests (a sub-agent, a workflow, or
+     *  anything not positively known to be a plain shell). Background shells and monitors are excluded:
+     *  they were authorized at launch and can no longer ask for anything, so they cannot borrow a later
+     *  prompt's one-turn bridge grant. */
+    fun hasRunningPermissionCapable(): Boolean = synchronized(this) {
+        jobs.values.any { it.status == JobStatus.RUNNING && !it.permissionInert }
+    }
+
     /** A backgrounded sub-agent or Workflow run is still RUNNING (issue #389). Each one wakes the main agent
      *  for another turn when it finishes, so a turn ending now is not the end of the task. Background shells
      *  and monitors are deliberately excluded: a dev server may never finish. */
@@ -224,14 +236,29 @@ class BackgroundJobRegistry {
         }, Stage.COMPLETE, if (job.status == JobStatus.FAILED) ErrorCode.PROCESS_EXITED else ErrorCode.OK)
     }
 
-    private fun putNew(key: String, kind: JobKind, label: String, now: Long, background: Boolean = false) {
-        jobs[key] = Job(key, kind, label, JobStatus.RUNNING, now, now, background = background)
+    private fun putNew(
+        key: String,
+        kind: JobKind,
+        label: String,
+        now: Long,
+        background: Boolean = false,
+        permissionInert: Boolean = false,
+    ) {
+        jobs[key] = Job(key, kind, label, JobStatus.RUNNING, now, now, background = background, permissionInert = permissionInert)
         // keep memory bounded on long sessions: evict the oldest terminal job once over the cap
         while (jobs.size > MAX_JOBS) {
             val victim = jobs.values.firstOrNull { it.status != JobStatus.RUNNING } ?: break
             jobs.remove(victim.key)
             taskToKey.values.remove(victim.key)
         }
+    }
+
+    /** Only task types positively known to be a shell/monitor process count as permission-inert; a
+     *  missing or unfamiliar type fails closed (unlike [kindOf]'s display fallback). */
+    private fun isShellTaskType(taskType: String?): Boolean {
+        val t = taskType?.lowercase() ?: return false
+        if ("agent" in t || "task" in t || "workflow" in t) return false
+        return "bash" in t || "shell" in t || "monitor" in t
     }
 
     private fun kindOf(taskType: String?): JobKind {

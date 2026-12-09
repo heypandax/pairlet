@@ -1493,8 +1493,12 @@ class FeishuEngine internal constructor(
                     replyTo,
                     when {
                         policyChangedBeforeHandoff -> "⚠️ 群的绑定或信任策略在执行前已变化，这次请求未执行，请重新发送。"
-                        trusted || reviewedAuto -> "⚠️ 这次请求未能启动，请重新发送。"
-                        else -> "⚠️ 已批准的请求未能启动，请重新发送。"
+                        // owner bypass / trust / review never showed an approval card — don't call it "已批准".
+                        // A lone background shell/monitor no longer refuses (Conversation.hasGrantBlockingWork),
+                        // so what remains is work that could still ask for permissions on its own.
+                        !ownerBypass && !trusted && !reviewedAuto ->
+                            "⚠️ 已批准的请求未能启动：会话里还有未结束的任务（后台子 Agent 或待确认的操作）。请等它结束后重新发送。"
+                        else -> "⚠️ 这次请求未能启动：会话里还有未结束的任务（后台子 Agent 或待确认的操作）。请等它结束后重新发送。"
                     },
                 )
                 return

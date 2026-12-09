@@ -208,6 +208,67 @@ class SessionRegistryBridgeApprovalRouteTest {
         override fun resumeContextTokens(workdir: String, sessionId: String): Long? = null
     }
 
+    /** A leaves a backgrounded shell poll running after its top-level result (the iFlow-build wait that
+     *  blocked every later Feishu request); B is then handed off and asks for a tool. */
+    private class BackgroundShellHandOffBackend : AgentBackend {
+        val releaseReplayB = CompletableDeferred<Unit>()
+        val responses = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        val prompts = CopyOnWriteArrayList<String>()
+
+        override val kind = AgentKind.CLAUDE
+        override fun processBuilder(spec: AgentSpec): ProcessBuilder = ProcessBuilder(
+            "sh", "-c",
+            "printf '%s\\n' replay-a bg-tool bg-start result-a replay-b control-b; sleep 30",
+        )
+        override suspend fun attach(io: AgentIo, spec: AgentSpec) {}
+        override suspend fun parse(line: String): List<AgentEvent> = when (line) {
+            "replay-a" -> listOf(AgentEvent.UserReplay("request A"))
+            "bg-tool" -> listOf(
+                AgentEvent.AssistantToolUse(
+                    id = "bash-poll-a",
+                    name = "Bash",
+                    input = buildJsonObject {
+                        put("run_in_background", kotlinx.serialization.json.JsonPrimitive(true))
+                        put("command", kotlinx.serialization.json.JsonPrimitive("until false; do sleep 30; done"))
+                    },
+                    parentId = null,
+                ),
+            )
+            "bg-start" -> listOf(
+                AgentEvent.BackgroundTaskStarted(
+                    taskId = "bash-task-a",
+                    toolUseId = "bash-poll-a",
+                    description = "poll build",
+                    taskType = "local_bash",
+                ),
+            )
+            "result-a" -> listOf(AgentEvent.TurnResult("done A", null, false))
+            "replay-b" -> {
+                releaseReplayB.await()
+                listOf(AgentEvent.UserReplay("request B"))
+            }
+            "control-b" -> listOf(AgentEvent.ControlRequest("control-b", "mcp__remote__do", buildJsonObject {}))
+            else -> emptyList()
+        }
+        override suspend fun sendPrompt(text: String, images: List<ImageData>) { prompts += text }
+        override suspend fun interrupt() {}
+        override suspend fun respondPermission(
+            askId: String,
+            allow: Boolean,
+            remember: Boolean,
+            originalInput: JsonObject?,
+            updatedInput: String?,
+            denyMessage: String?,
+        ) {
+            responses += askId to allow
+        }
+        override fun applySettings(mode: PermissionMode?, model: String?, effort: String?) = true
+        override suspend fun onProcessEnded(sessionId: String?) {}
+        override fun listSessions(workdir: String): List<SessionSummary> = emptyList()
+        override fun replayHistory(workdir: String, sessionId: String): List<HistoryMessage> = emptyList()
+        override fun resumeContextTokens(workdir: String, sessionId: String): Long? = null
+    }
+
     /** Keeps generation 1's pump suspended while generation 2 activates B's trusted grant. */
     private class ProcessGenerationGrantBoundaryBackend : AgentBackend {
         val releaseOldControl = CompletableDeferred<Unit>()
@@ -561,6 +622,45 @@ class SessionRegistryBridgeApprovalRouteTest {
             approvals.onVerdict(PermissionVerdict(convoId, ask.askId, Decision.DENY))
             withTimeout(5_000) { while (backend.responses.none { it.first == ask.askId }) delay(10) }
             assertEquals(ask.askId to false, backend.responses.last())
+        } finally {
+            registry.closeAll()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun a_running_background_shell_does_not_block_the_next_owner_bypass_request() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val backend = BackgroundShellHandOffBackend()
+        val approvals = ApprovalCoordinator(scope)
+        val registry = SessionRegistry(
+            scope,
+            backends = mapOf(AgentKind.CLAUDE to AgentBackendFactory { backend }),
+            approvals = approvals,
+        )
+        val workdir = Files.createTempDirectory("ccp-bridge-bg-shell-handoff").toString()
+        val frames = CopyOnWriteArrayList<Frame>()
+        try {
+            val convoId = registry.open(OpenSession(workdir), { frames += it }, origin = "feishu-bot", ownerBypass = true)
+            assertTrue(registry.sendOwnerBypassBridgePrompt(SendPrompt(convoId, "request A")))
+            withTimeout(5_000) {
+                while (frames.none { it is dev.ccpocket.protocol.TurnDone }) delay(10)
+            }
+            assertTrue(
+                frames.filterIsInstance<dev.ccpocket.protocol.BackgroundJobs>().lastOrNull()
+                    ?.jobs?.any { it.status == dev.ccpocket.protocol.JobStatus.RUNNING } == true,
+                "precondition: A's background shell is still running: $frames",
+            )
+
+            assertTrue(
+                registry.sendOwnerBypassBridgePrompt(SendPrompt(convoId, "request B")),
+                "a background shell can never ask for permission, so it must not refuse the next request",
+            )
+            assertEquals(listOf("request A", "request B"), backend.prompts.toList())
+            backend.releaseReplayB.complete(Unit)
+            withTimeout(5_000) { while (backend.responses.none { it.first == "control-b" }) delay(10) }
+            assertEquals("control-b" to true, backend.responses.last(), "B runs under its own one-turn grant")
+            assertTrue(frames.filterIsInstance<PermissionAsk>().none { it.askId == "control-b" })
         } finally {
             registry.closeAll()
             scope.cancel()

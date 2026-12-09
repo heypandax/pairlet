@@ -207,4 +207,27 @@ class BackgroundJobRegistryTest {
         assertTrue(r.snapshot().isEmpty())
         assertFalse(r.clear())
     }
+
+    /** Bridge-grant isolation: only plain shells/monitors (authorized at launch, unable to ask again) are
+     *  permission-inert; agents, workflows and unclassified task types fail closed. */
+    @Test
+    fun only_background_shells_and_monitors_are_permission_inert() {
+        val r = BackgroundJobRegistry()
+        assertTrue(r.onToolUse("sh", "Bash", bgBash("until done; do sleep 60; done"), now = 1))
+        assertTrue(r.onToolUse("mon", "Monitor", buildJsonObject { put("command", "tail -f log") }, now = 1))
+        r.onTaskStarted("task-local", toolUseId = null, description = "x", taskType = "local_bash", now = 1)
+        assertTrue(r.hasRunning())
+        assertFalse(r.hasRunningPermissionCapable(), "bg shell / monitor cannot raise a permission request")
+
+        r.onTaskStarted("task-unknown", toolUseId = null, description = "?", taskType = null, now = 2)
+        assertTrue(r.hasRunningPermissionCapable(), "an unclassified task_type must fail closed")
+        r.onTaskUpdated("task-unknown", "completed", now = 3)
+        assertFalse(r.hasRunningPermissionCapable())
+
+        val agent = buildJsonObject { put("run_in_background", true); put("description", "bg agent") }
+        assertTrue(r.onToolUse("ag", "Agent", agent, now = 4))
+        assertTrue(r.hasRunningPermissionCapable(), "a background sub-agent can still ask")
+        r.onTaskStarted("task-wf", toolUseId = null, description = "wf", taskType = "local_workflow", now = 5)
+        assertTrue(r.hasRunningPermissionCapable())
+    }
 }
