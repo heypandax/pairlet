@@ -1238,6 +1238,8 @@ data class TurnDone(
     val usage: TokenUsage? = null,
     val error: String? = null,
     val usageLimitResetAt: Long? = null,
+    // The daemon clock, like SessionProgress.at. Avoid a late directory poll marking a viewed result unread.
+    val endedAt: Long? = null,
 ) : ToPhone
 
 /** daemon -> phone: delivery receipt for a [SendPrompt] that carried a promptId — emitted the moment
@@ -2260,6 +2262,8 @@ data class ClientCaps(
     // only pages when the reader scrolls to the top must NOT declare it: a window too short to scroll would
     // strand it there.
     val supportsShortHistoryWindow: Boolean = false,
+    // Owner-only excerpts on directory and session listings.
+    val supportsSessionProgress: Boolean = false,
 ) : ToDaemon
 
 // ── agent model listing ─────────────────────────────────────────────────

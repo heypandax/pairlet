@@ -44,6 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.ccpocket.app.data.FocusSection
+import dev.ccpocket.app.ui.session.focusLabel
+import dev.ccpocket.app.ui.session.duplicateTags
 import dev.ccpocket.app.data.SessionSwitcherItem
 import dev.ccpocket.app.data.SessionWorkingSet
 import dev.ccpocket.app.resources.*
@@ -166,14 +169,19 @@ fun SessionSwitcherSheet(
         // scrolls rather than clips: a busy fleet can fill more than the cap, and a row you cannot reach
         // is the same as a row that isn't there
         Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
-            set.current?.let { SwitcherRow(it, onClick = null) }
-            if (set.running.isNotEmpty()) {
-                SwitcherLabel(stringResource(Res.string.dir_active))
-                set.running.forEach { s -> SwitcherRow(s) { onSelect(s); onDismiss() } }
+            val others = set.running + set.recent
+            val tags = duplicateTags((others + listOfNotNull(set.current)).map { it.sessionId to it.title })
+            val sections = others.filter { it.running || it.unseen || it.pending }.groupBy { it.section }
+            for (section in FocusSection.entries) {
+                if (section == FocusSection.OPEN) set.current?.let { SwitcherRow(it, tags[it.sessionId], onClick = null) }
+                val rows = sections[section] ?: continue
+                SwitcherLabel(focusLabel(section) + " · " + rows.size)
+                rows.forEach { s -> SwitcherRow(s, tags[s.sessionId]) { onSelect(s); onDismiss() } }
             }
-            if (set.recent.isNotEmpty()) {
+            val recent = set.recent.filterNot { it.unseen || it.pending }
+            if (recent.isNotEmpty()) {
                 SwitcherLabel(stringResource(Res.string.switcher_recent))
-                set.recent.forEach { s -> SwitcherRow(s) { onSelect(s); onDismiss() } }
+                recent.forEach { s -> SwitcherRow(s, tags[s.sessionId]) { onSelect(s); onDismiss() } }
             }
             if (set.otherCount == 0) Text(
                 stringResource(Res.string.switcher_empty), color = Tok.muted, fontSize = 13.sp,
@@ -208,7 +216,7 @@ private fun SwitcherLabel(text: String) = Text(
  * taking a tap that goes nowhere would just feel broken.
  */
 @Composable
-private fun SwitcherRow(s: SessionSwitcherItem, onClick: (() -> Unit)?) {
+private fun SwitcherRow(s: SessionSwitcherItem, tag: String?, onClick: (() -> Unit)?) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 56.dp)
             .clip(RoundedCornerShape(11.dp))
@@ -224,21 +232,30 @@ private fun SwitcherRow(s: SessionSwitcherItem, onClick: (() -> Unit)?) {
         }
         Column(Modifier.weight(1f)) {
             Text(
-                s.title, color = Tok.tx, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                tag?.let { "#$it · ${s.title}" } ?: s.title, color = Tok.tx, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = tightCenter(15.sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            s.progress?.text?.takeIf { it.isNotBlank() && it != s.title }?.let {
+                Text(it, color = Tok.tx2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
                 Text(
-                    s.project, color = Tok.tx2, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                    s.project, color = Tok.tx2, fontFamily = FontFamily.Monospace, fontSize = 11.sp, style = tightCenter(11.sp),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                s.agent?.let { Text(" · " + agentName(it), color = Tok.muted, fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1) }
+                if (s.processCount > 1) Text(
+                    " · " + stringResource(Res.string.ses_processes, s.processCount),
+                    color = Tok.muted, fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1,
                 )
                 // a live row's dot already says "this one is working"; the timestamp only means something
                 // for a session you left behind
-                if (!s.running && s.lastOpenedAt > 0) {
-                    Text(" · ", color = Tok.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                val time = s.progress?.at ?: s.lastOpenedAt.takeUnless { s.running }
+                if (time != null && time > 0) {
+                    Text(" · ", color = Tok.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp, style = tightCenter(11.sp))
                     Text(
-                        relativeTime(s.lastOpenedAt), color = Tok.muted, fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp, maxLines = 1,
+                        relativeTime(time), color = Tok.muted, fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1,
                     )
                 }
             }
@@ -254,6 +271,14 @@ private fun SwitcherRow(s: SessionSwitcherItem, onClick: (() -> Unit)?) {
             // #229: color alone was too easy to miss (and inaccessible), so name the exact distinction the
             // daemon reports. Accent + “Running” means a real turn/background job; calm green + “Open” means
             // the process is alive but idle. Unknown/external sessions render neither — never guess.
+            s.pending || s.possibleQuestion || (s.unseen && !s.executing) || s.childActive -> Text(
+                stringResource(when {
+                    s.pending -> Res.string.ap_required
+                    s.possibleQuestion -> Res.string.ses_question_hint
+                    s.childActive -> Res.string.ses_child
+                    else -> Res.string.st_new_result
+                }), color = Tok.accent, fontSize = 12.sp, style = tightCenter(12.sp), maxLines = 1,
+            )
             s.running -> Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

@@ -27,6 +27,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import dev.ccpocket.app.data.FocusSection
+import dev.ccpocket.app.ui.session.focusLabel
+import dev.ccpocket.app.resources.ses_question_hint
+import dev.ccpocket.app.resources.ses_processes
+import dev.ccpocket.app.resources.ses_child
+import dev.ccpocket.app.resources.st_new_result
+import dev.ccpocket.app.resources.switcher_current
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -180,8 +190,7 @@ internal fun osIcon(os: DkOs): ImageVector = when (os) {
 /**
  * The sidebar answers "where is my work right now" — nothing else. ① header owns machines (the fleet
  * lives in its ⌘0 dropdown) · ② one New-session entry point · ③ PINNED (⌘1–9) + RUNNING own fast
- * switching, and every live thing appears exactly once (a running project already represented by a
- * running pin is not repeated) · ④ RECENT — the visited projects' sessions, grouped under collapsible
+ * switching, with pinned work deduplicated by session · ④ RECENT — the visited projects' sessions, grouped under collapsible
  * project headers, ONE scroll. Browsing the full project list is a search problem, not a scroll
  * problem: it lives in the ⌘K palette, reachable via "All projects…" docked above Settings.
  */
@@ -392,7 +401,7 @@ private fun PinRow(
     val shape = RoundedCornerShape(8.dp)
     // live wins the label: a rename (from this row's menu or anywhere else) lands here immediately,
     // instead of the stored pin-time snapshot going stale until the session is re-pinned
-    val title = live?.title ?: p.title
+    val title = live?.displayTitle ?: p.title
     // Right-click parity with the RECENT rows (the #119/#158/#202/#311 verbs), scoped the same way:
     // rename / groups / archive only when the pin's session is in the LIVE-LISTED project — liveSession
     // is the same "current machine's loaded list" fact RECENT's g.current encodes — and split stays a
@@ -565,62 +574,92 @@ private fun NewSessionHere(onClick: () -> Unit) {
 private fun RunningZone(model: DesktopModel) {
     val rows = model.runningRows
     if (rows.isEmpty()) return
-    Column(Modifier.fillMaxWidth()) {
-        SectionLabel(stringResource(Res.string.running))
-        rows.forEach { r ->
-            RunningRow(
-                r,
-                onBrowse = { model.browseRunning(r.machine, r.project) },
-                // a named session opens itself — the SAME verb the RECENT rows send (issue #358). Only the
-                // project fallback still goes through openRunning, which lists and resumes whatever is live.
-                onClick = { r.session?.let { model.selectSession(it) } ?: model.openRunning(r.machine, r.project) },
-            )
+    // Bound the whole zone so a large parallel set leaves RECENT and the footer reachable.
+    Column(Modifier.fillMaxWidth().heightIn(max = 232.dp).verticalScroll(rememberScrollState())) {
+        val detailed = rows.any { it.session?.progress != null }
+        val sections = rows.groupBy { if (detailed) it.session?.section ?: FocusSection.OPEN else FocusSection.WORKING }
+        for (section in FocusSection.entries) {
+            val group = sections[section] ?: continue
+            val title = if (section == FocusSection.WORKING) stringResource(Res.string.running) else focusLabel(section)
+            SectionLabel(if (detailed) "$title · ${group.size}" else title)
+            group.forEach { r ->
+                RunningRow(
+                    model, r, selected = r.session != null && r.session.sessionId == model.selectedSessionId,
+                    onBrowse = { model.browseRunning(r.machine, r.project) },
+                    onClick = { r.session?.let { model.selectSession(it) } ?: model.openRunning(r.machine, r.project) },
+                )
+            }
         }
     }
 }
 
-/** One cross-machine RUNNING row: accent pulse · the running SESSION's title (mono) · its project as a
- *  muted second fact · which machine, right-aligned muted.
- *
- *  Issue #358 moved the title into the lead: the project name alone left two turns in one folder as two
- *  identical rows. The project keeps the SessionRow model-label shape — muted mono 10sp, bounded, and
- *  handed back to the hover affordances the moment the pointer arrives, so nothing fights over 30dp.
- *  Rows we cannot name a session for (a satellite machine's project flag) still lead with the project.
- *
+/** The session leads, followed by its project and a bounded line of assistant text.
+ *  Satellite projects without a session identity keep their computer label and open the project.
  *  Click = open that session (or, on a project row, jump to the live one); the hover ≡ = the project's
  *  session LIST instead (issue #49 — the direct jump made the dir's other sessions look unreachable). */
 @Composable
-private fun RunningRow(r: DkRunningRow, onBrowse: () -> Unit, onClick: () -> Unit) {
+private fun RunningRow(model: DesktopModel, r: DkRunningRow, selected: Boolean, onBrowse: () -> Unit, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
     val p = r.project
     val s = r.session
+    val detail = s?.detail()
     Row(
-        Modifier.fillMaxWidth().height(30.dp).hoverable(src).hoverFill().clickable(onClick = onClick)
+        Modifier.fillMaxWidth().height(if (detail == null) 30.dp else 46.dp)
+            .background(if (selected) Tok.raised else Color.Transparent).hoverable(src).hoverFill().clickable(onClick = onClick)
+            .then(if (s == null) Modifier else sessionDrag(model, s))
             .testTag("running:${s?.sessionId ?: p.path}").padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PulseDot(Tok.accent, 5.dp)
-        // an untitled session (a brand-new one whose first turn hasn't named it) has nothing to lead with —
-        // the project name is still the truest thing we can say about it
-        Text(
-            s?.title?.takeIf { it.isNotBlank() } ?: p.name,
-            color = Tok.tx, fontFamily = Dk.mono, fontSize = 12.sp, style = tightCenter(12.sp),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-        )
-        if (s != null && !hovered) Text(
-            p.name, color = Tok.muted, fontFamily = Dk.mono, fontSize = 10.sp, style = tightCenter(10.sp),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 72.dp),
-        )
+        if (s?.section == FocusSection.WORKING) PulseDot(Tok.ok, 5.dp)
+        else Box(Modifier.size(5.dp).background(if (s == null) Tok.muted else Tok.accent, RoundedCornerShape(1.dp)))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    s?.displayTitle?.takeIf { it.isNotBlank() } ?: p.name,
+                    color = Tok.tx, fontFamily = Dk.ui, fontSize = 13.sp, style = tightCenter(13.sp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                if (s != null && !hovered) Text(
+                    p.name, color = Tok.muted, fontFamily = Dk.mono, fontSize = 10.sp, style = tightCenter(10.sp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 68.dp),
+                )
+            }
+            if (detail != null) ProgressLine(detail)
+        }
         if (hovered) Text(
             "≡", color = Tok.tx2, fontFamily = Dk.ui, fontSize = 13.sp, style = tightCenter(13.sp),
             modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onBrowse).padding(horizontal = 3.dp),
-        ) else Text(
+        ) else if (s != null && r.machine.active) {
+            if (selected) Text(stringResource(Res.string.switcher_current), color = Tok.accent, fontSize = 10.sp, style = tightCenter(10.sp))
+            AgentBadge(s.agent, compact = true)
+        } else Text(
             r.machine.computer.name, color = Tok.muted, fontFamily = Dk.mono, fontSize = 10.sp, style = tightCenter(10.sp),
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
         )
     }
+}
+
+@Composable
+private fun DkSession.detail(): String? {
+    if (unavailable) return null
+    val parts = buildList {
+        when {
+            possibleQuestion -> add(stringResource(Res.string.ses_question_hint))
+            childActive -> add(stringResource(Res.string.ses_child))
+            unseen && !running -> add(stringResource(Res.string.st_new_result))
+        }
+        if (processCount > 1) add(stringResource(Res.string.ses_processes, processCount))
+        progress?.text?.takeIf { it.isNotBlank() && it != title }?.let { add(it) }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+@Composable
+private fun ProgressLine(detail: String) {
+    Text(detail, color = Tok.tx2, fontFamily = Dk.ui, fontSize = 11.sp, style = tightCenter(11.sp),
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 // ── zone 4: RECENT — the visited projects' sessions, grouped, one scroll ────────────────────────
@@ -1831,10 +1870,7 @@ private fun SessionRowContent(
 }
 
 @Composable
-private fun SessionRowBody(model: DesktopModel, s: DkSession, selected: Boolean, indented: Boolean, onClick: () -> Unit) {
-    val src = remember { MutableInteractionSource() }
-    val hovered by src.collectIsHoveredAsState()
-    val bg = if (selected || hovered) Tok.raised else Color.Transparent
+private fun sessionDrag(model: DesktopModel, s: DkSession): Modifier {
     // drag-to-split: press a session row and drag it over the chat area — the hovered column splits
     // into two drop halves (left = new column to its left, right = to its right; issue #336). NOT
     // detectDragGestures: its mouse slop (~0.125dp) turns any real click's jitter into a consumed drag
@@ -1850,17 +1886,27 @@ private fun SessionRowBody(model: DesktopModel, s: DkSession, selected: Boolean,
     DisposableEffect(s.sessionId) {
         onDispose { if (drag.session?.sessionId == s.sessionId) drag.clear() }
     }
+    return Modifier
+        .onGloballyPositioned { rowCoords.value = it }
+        .sessionRowSplitDrag(
+            key = s.sessionId,
+            coords = { rowCoords.value },
+            begin = { drag.begin(s, it) },
+            move = { drag.moveTo(it) },
+            end = { performDrop(model, s, drag); drag.clear() },
+            cancel = { drag.clear() },
+        )
+}
+
+@Composable
+private fun SessionRowBody(model: DesktopModel, s: DkSession, selected: Boolean, indented: Boolean, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val bg = if (selected || hovered) Tok.raised else Color.Transparent
+    val detail = s.detail()
     Box(
-        Modifier.fillMaxWidth().height(32.dp).hoverable(src).clickable(onClick = onClick)
-            .onGloballyPositioned { rowCoords.value = it }
-            .sessionRowSplitDrag(
-                key = s.sessionId,
-                coords = { rowCoords.value },
-                begin = { drag.begin(s, it) },
-                move = { drag.moveTo(it) },
-                end = { performDrop(model, s, drag); drag.clear() },
-                cancel = { drag.clear() },
-            )
+        Modifier.fillMaxWidth().height(if (detail == null) 32.dp else 46.dp).hoverable(src).clickable(onClick = onClick)
+            .then(sessionDrag(model, s))
             .background(bg),
     ) {
         if (selected) {
@@ -1872,15 +1918,15 @@ private fun SessionRowBody(model: DesktopModel, s: DkSession, selected: Boolean,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             if (s.running) PulseDot(Tok.ok, 5.dp) else Spacer(Modifier.width(5.dp))
-            Text(
-                s.title,
-                color = if (selected) Tok.tx else Tok.tx2,
-                fontFamily = Dk.ui, fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                // tightCenter on every row: the title shares the line with the dot, badges and the 10sp texts below
-                style = tightCenter(13.sp),
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    s.displayTitle, color = if (selected) Tok.tx else Tok.tx2,
+                    fontFamily = Dk.ui, fontSize = 13.sp, style = tightCenter(13.sp),
+                    fontWeight = if (selected || s.unseen) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                detail?.let { ProgressLine(it) }
+            }
             // #360: a managed member whose native record is gone keeps its place and says so
             if (s.unavailable) {
                 Text(

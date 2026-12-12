@@ -58,7 +58,9 @@
     <string name="exit">Exit</string>
     <string name="filter_hint">Filter projects</string>
     <string name="history_badge">history</string>
-    <string name="dir_open_sessions">Open Sessions</string>
+    <string name="dir_open_sessions">Open sessions</string>
+    <string name="dir_show_idle">Show %1$d more idle sessions</string>
+    <string name="dir_hide_idle">Show fewer idle sessions</string>
     <string name="dir_projects">Projects</string>
     <string name="dir_sessions_opening">Opening %1$s…</string>
     <string name="dir_sessions_open_timeout">No reply from your computer yet for %1$s. A project with many sessions or a slow link can take longer — tap to try again.</string>
@@ -96,6 +98,12 @@
     <string name="st_also_running">Still running</string>
 
     <!-- ── Mobile UI 2.0 · Sessions ───────────────────────────────── -->
+    <string name="ses_pending">Needs you</string>
+    <string name="ses_possible">May need your input</string>
+    <string name="ses_question_hint">Possible question</string>
+    <string name="ses_child">Subtask activity</string>
+    <string name="ses_processes">%1$d processes</string>
+    <string name="ses_other_open">Also open</string>
     <string name="ses_active">Active</string>
     <string name="ses_recent">Recent</string>
     <string name="ses_conn_online">online</string>

@@ -14,19 +14,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import dev.ccpocket.app.data.FocusSection
 import dev.ccpocket.app.data.agentFilterIsAll
+import dev.ccpocket.app.data.focusSection
+import dev.ccpocket.app.data.managedRowKeyOf
+import dev.ccpocket.app.ui.session.SessionAttention
+import dev.ccpocket.app.ui.session.attentionFor
+import dev.ccpocket.app.ui.session.duplicateTags
+import dev.ccpocket.protocol.ActiveSession
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.DirectoryEntry
-
-/** A row in the project browser, computed from the flat [DirectoryEntry] list client-side. */
-sealed interface DirRow {
-    data class Header(val label: String) : DirRow
-
-    /** [direct] = a live-section row: tapping jumps straight into the running session (not the session list). */
-    data class Dir(val entry: DirectoryEntry, val showPath: Boolean, val direct: Boolean = false) : DirRow
-}
 
 // Project paths arrive in the daemon HOST's native format: Unix "/a/b" OR Windows "C:\a\b". Split on
 // either separator, but rebuild paths with the ORIGINAL separator so equality against DirectoryEntry.path
@@ -156,42 +155,14 @@ fun TailPathText(
     )
 }
 
-/**
- * Rows for the project browser: one "Open Sessions" section (every project with a live session —
- * the running/idle badge on the row tells them apart), then ALL projects. Live projects appear
- * twice on purpose — the top section jumps straight into the running session, the Projects copy
- * keeps the session list and "New session" reachable. The daemon sorts by transcript mtime.
- * Section labels come in pre-localized (this runs inside remember{}, outside composition).
- */
 /** The entries for the pinned [paths] (in pin order) that are still present in [dirs]. Shared by the flat
  *  and tree views so both resolve pins the same way. */
 fun pinnedEntries(dirs: List<DirectoryEntry>, paths: List<String>): List<DirectoryEntry> =
     paths.mapNotNull { p -> dirs.firstOrNull { it.path == p } }
 
-/** One live-section row PER running session: a project whose daemon reports several
- *  [DirectoryEntry.activeSessions] expands into one entry-copy per session, so every existing
- *  cell/tap path keeps working. Each copy carries its session as the legacy single fields AND as a
- *  one-element activeSessions (the tap needs its agent). Entries from older daemons pass through. */
-fun expandLiveSessions(e: DirectoryEntry): List<DirectoryEntry> =
-    if (e.activeSessions.size <= 1) listOf(e)
-    else e.activeSessions.map { s ->
-        e.copy(
-            activeSessionId = s.sessionId, activeSessionTitle = s.title, gitBranch = s.gitBranch,
-            executing = s.executing, busy = s.busy, activeSessions = listOf(s),
-        )
-    }
-
-/** The backend of the entry's linked live session ([DirectoryEntry.activeSessionId]). CLAUDE when the
- *  daemon didn't say (older daemon / transcript-derived active — those are always Claude transcripts):
- *  resuming must NOT fall back to the user's default-agent preference, which forked Claude sessions
- *  under the Codex backend and vice versa. */
-fun liveAgent(e: DirectoryEntry): AgentKind =
-    e.activeSessions.firstOrNull { it.sessionId == e.activeSessionId }?.agent ?: AgentKind.CLAUDE
-
-/** The external trigger source of the entry's linked live session (issue #91) — "feishu-bot" when a
- *  bridge opened it, null for a person's session (or an older daemon that doesn't stamp it). */
-fun liveOrigin(e: DirectoryEntry): String? =
-    e.activeSessions.firstOrNull { it.sessionId == e.activeSessionId }?.origin
+/** Merely having the terminal open does not mean its agent is working. */
+internal val DirectoryEntry.hasOngoingWork: Boolean
+    get() = executing || busy || activeSessions.any { it.executing || it.busy || it.childActive }
 
 /**
  * Apply the persisted session-agent filter to PROJECT rows too (issue #188). [DirectoryEntry.sessionAgents]
@@ -305,38 +276,67 @@ internal fun dirEmptyKind(
     else -> DirEmptyKind.NO_PROJECTS // no query, no agent filter, still nothing renderable
 }
 
-fun buildDirRows(
+/** A shortcut to one open session. Keep its project intact for history, pinning and new sessions. */
+internal data class ProjectSession(
+    val project: DirectoryEntry,
+    val session: ActiveSession,
+    val section: FocusSection,
+    val needsAnswer: Boolean,
+    val tag: String? = null,
+) {
+    val key get() = project.path + ":" + managedRowKeyOf(session.agent, session.sessionId)
+    val preview get() = session.progress?.text?.trim()?.takeIf { it.isNotEmpty() && it != session.title }
+}
+
+internal data class ProjectOverview(
+    val projects: List<DirectoryEntry>,
+    val pinned: List<DirectoryEntry>,
+    val sessions: List<ProjectSession>,
+    val foldable: Int,
+)
+
+/** Both root views show the same shortcuts. Never fold a request, ongoing work, a result or a search hit.
+ * Titles and tags are resolved BEFORE searching so narrowing the list cannot change a shortcut's identity. */
+internal fun projectOverview(
     dirs: List<DirectoryEntry>,
-    query: String,
     pinned: List<String>,
-    pinnedLabel: String,
-    openSessionsLabel: String,
-    projectsLabel: String,
-): List<DirRow> {
+    query: String,
+    attention: List<SessionAttention>,
+    unseen: Set<String>,
+    possible: (ActiveSession) -> Boolean,
+): ProjectOverview {
+    val all = dirs.filter { it.open || it.busy }.flatMap { e ->
+        // Pre-array peers only knew Claude. A process without an id is still a project, not a shortcut.
+        val live = e.activeSessions.ifEmpty {
+            listOfNotNull(e.activeSessionId?.let {
+                ActiveSession(it, e.activeSessionTitle, e.executing, e.busy, e.gitBranch)
+            })
+        }
+        live.map { s ->
+            val request = attentionFor(s.sessionId, e.path, attention)
+            val section = focusSection(
+                pending = request != null, possible = possible(s),
+                working = s.executing || s.busy || s.childActive, unseen = s.sessionId in unseen,
+            )
+            ProjectSession(e, s, section, request?.isQuestion == true)
+        }
+    }
+    val tags = duplicateTags(all.map { it.key to it.session.title.orEmpty().trim() })
     val q = query.trim()
-    // match path + project name + the LIVE session's title (what the card shows). Idle-session titles and
-    // transcript content aren't in this flat list — searching those needs a daemon-side session search.
-    val filtered = if (q.isEmpty()) dirs else dirs.filter {
-        it.path.contains(q, ignoreCase = true) ||
-            it.name.contains(q, ignoreCase = true) ||
-            it.activeSessionTitle?.contains(q, ignoreCase = true) == true
+    fun matchesProject(e: DirectoryEntry) = e.name.contains(q, true) || e.path.contains(q, true)
+    val sessions = all.map { it.copy(tag = tags[it.key]) }.filter {
+        q.isEmpty() || matchesProject(it.project) || it.session.title?.contains(q, true) == true ||
+            it.preview?.contains(q, true) == true || it.tag?.let { tag -> "#$tag".contains(q, true) } == true
+    }.sortedWith(compareBy<ProjectSession> { it.section }.thenByDescending { it.session.progress?.at ?: 0L })
+    val projects = if (q.isEmpty()) dirs else {
+        val hits = sessions.mapTo(mutableSetOf()) { it.project.path }
+        dirs.filter { it.path in hits || matchesProject(it) }
     }
-    // a session with running background work stays "open" in the list even if its claude process check lags;
-    // a project hosting several live sessions gets one row EACH (the row tap resumes that session directly)
-    val live = filtered.filter { it.open || it.busy }.flatMap(::expandLiveSessions)
-    // pinned-to-top, in pin order; only those still present (and matching the filter). Like the live section,
-    // a pinned project also keeps its copy in the full Projects list below.
-    val pins = pinnedEntries(filtered, pinned)
-    val rows = ArrayList<DirRow>()
-    fun section(label: String, items: List<DirectoryEntry>, direct: Boolean) {
-        if (items.isEmpty()) return
-        if (label.isNotEmpty()) rows += DirRow.Header(label)
-        items.forEach { rows += DirRow.Dir(it, showPath = true, direct = direct) }
-    }
-    section(pinnedLabel, pins, direct = true)
-    section(openSessionsLabel, live, direct = true)
-    section(if (live.isNotEmpty() || pins.isNotEmpty()) projectsLabel else "", filtered, direct = false)
-    return rows
+    // Replacing just one row with a toggle saves almost no room and costs a tap.
+    val foldable = if (q.isNotEmpty()) 0 else minOf(
+        sessions.count { it.section == FocusSection.OPEN }, (sessions.size - 4).coerceAtLeast(0),
+    ).takeIf { it >= 2 } ?: 0
+    return ProjectOverview(projects, pinnedEntries(projects, pinned), sessions, foldable)
 }
 
 // ── tree browse: a client-side hierarchy over the flat project list ───────────────────────────────

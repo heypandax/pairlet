@@ -86,23 +86,29 @@ object TranscriptScanner {
      * summary with an oversized first prompt is not remembered ([LIST_MEMO_PROMPT_MAX]). [onRead] reports
      * each real read with the file's size, for the slow-scan line.
      */
-    private fun summarizeListed(file: Path, onRead: (bytes: Long) -> Unit): SessionSummary? {
+    internal fun summarizeActive(file: Path, children: MutableSet<String>? = null) =
+        summarizeListed(file, children) {}
+
+    private fun summarizeListed(file: Path, children: MutableSet<String>? = null, onRead: (bytes: Long) -> Unit): SessionSummary? {
         val attrs = runCatching { Files.readAttributes(file, BasicFileAttributes::class.java) }.getOrNull()
         val stamp = attrs?.lastModifiedTime()
         val size = attrs?.size() ?: -1L
         listCache.get(file, stamp)?.takeIf { it.size == size }?.let { hit ->
             val row = hit.summary ?: return null
+            children?.addAll(hit.children)
             return row.copy(live = clock() - row.lastModified < LIVE_WINDOW_MS)
         }
         onRead(size.coerceAtLeast(0L))
-        val fresh = summarize(file)
-        if (fresh == null || fresh.firstPrompt.length <= LIST_MEMO_PROMPT_MAX) listCache.put(file, stamp, Listed(fresh, size))
+        val agents = linkedSetOf<String>()
+        val fresh = summarize(file, agents)
+        children?.addAll(agents)
+        if (fresh == null || fresh.firstPrompt.length <= LIST_MEMO_PROMPT_MAX) listCache.put(file, stamp, Listed(fresh, size, agents))
         return fresh
     }
 
     /** A remembered listing row: the summary — null when the transcript carries no prompt and no title, which
      *  is remembered too, or every listing would re-read each such file — and the size it was read at. */
-    private class Listed(val summary: SessionSummary?, val size: Long)
+    private class Listed(val summary: SessionSummary?, val size: Long, val children: Set<String>)
 
     /** Land one ledger edge on the CHILD row. The original keeps a clean summary: clients derive "this
      *  one was superseded" by looking for a peer that names it, so nothing has to be written twice. */
@@ -112,7 +118,10 @@ object TranscriptScanner {
         else -> s
     }
 
-    fun summarize(file: Path): SessionSummary? {
+    fun summarize(file: Path): SessionSummary? = summarize(file, null)
+
+    private fun summarize(file: Path, children: MutableSet<String>?): SessionSummary? {
+        val progress = SessionProgressReader()
         val sessionId = file.fileName.toString().removeSuffix(".jsonl")
         var firstPrompt: String? = null
         var cwd: String? = null
@@ -150,6 +159,19 @@ object TranscriptScanner {
                 sourceRows++
                 val obj = runCatching { json.parseToJsonElement(line) }.getOrNull() as? JsonObject
                 if (obj == null) { failedRows++; continue }
+                if (obj.bool("isSidechain") != true && obj.bool("isMeta") != true) {
+                    when (obj.str("type")) {
+                        "assistant" -> progress.claudeAssistant(obj)
+                        "user" -> {
+                            val result = obj["toolUseResult"] as? JsonObject
+                            if (children != null && result?.bool("isAsync") == true) {
+                                result.str("agentId")?.takeIf { it.length in 1..80 }?.let { children.add(it) }
+                                if (children.size > 16) children.remove(children.first())
+                            }
+                            if (isRealUserTurn(obj) && !TranscriptNoise.isNoiseUserText(extractUserText(obj))) progress.reset(obj)
+                        }
+                    }
+                }
                 if (fbCwd == null) obj.str("cwd")?.let {
                     fbCwd = it
                     fbGitBranch = obj.str("gitBranch")
@@ -205,6 +227,7 @@ object TranscriptScanner {
             version = version ?: fbVersion,
             live = clock() - mtime < LIVE_WINDOW_MS,
             model = model,
+            progress = progress.snapshot(),
         )
     }
 

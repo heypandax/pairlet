@@ -308,6 +308,7 @@ class RequestRouter(
 
         /** read-only session observation: this connection decodes the observation snapshot on rows / SessionLive. */
         @Volatile var supportsSessionObservation: Boolean = false
+        @Volatile var supportsSessionProgress: Boolean = false
 
         /** voice memo → tasks: this connection decodes pocket/memo.state. Replies and pushes are both gated on it. */
         @Volatile var supportsVoiceMemo: Boolean = false
@@ -471,7 +472,7 @@ class RequestRouter(
                     sessionAgents = keptAgents,
                     // derive from what SURVIVED — never from the stripped-out session
                     open = first != null,
-                    executing = kept.any { it.executing },
+                    executing = kept.any { it.executing || it.childActive },
                     busy = kept.any { it.busy },
                     activeSessionId = first?.sessionId,
                     activeSessionTitle = first?.title,
@@ -551,13 +552,14 @@ class RequestRouter(
                 caps?.supportsVoiceMemo = frame.supportsVoiceMemo // gates pocket/memo.state
                 caps?.supportsTranscriptRefine = frame.supportsTranscriptRefine // gates refines + pocket/transcript.refined
                 caps?.supportsSessionObservation = frame.supportsSessionObservationV1 // gates the observation snapshot
+                caps?.supportsSessionProgress = isOwner(origin) && frame.supportsSessionProgress
                 caps?.maxFrameBytes = ClientCapsHolder.frameCap(frame.maxFrameBytes) // KTOR-6963: sizes every frame sealed to this connection
                 caps?.supportsImagePreviews = frame.supportsImagePreviews // lean history: previews + FetchImage
                 caps?.supportsShortHistoryWindow = frame.supportsShortHistoryWindow // lean history: byte-bounded windows
             }
 
             is ListDirectories ->
-                sink.emit(Directories(filterDirs(dirs.listDirectories(frame.root, registry.busyCwds(), registry.liveByCwd(), includeOpencode = caps?.supportsOpencode == true, includeKimi = caps?.supportsKimi == true, includeZcode = caps?.supportsZcode == true, includeDsh = caps?.supportsDsh == true), caps)))
+                sink.emit(Directories(filterDirs(dirs.listDirectories(frame.root, registry.busyCwds(), registry.liveByCwd(), includeOpencode = caps?.supportsOpencode == true, includeKimi = caps?.supportsKimi == true, includeZcode = caps?.supportsZcode == true, includeDsh = caps?.supportsDsh == true, includeProgress = isOwner(origin) && caps?.supportsSessionProgress == true), caps)))
 
             // Owner control-plane pull: push is alert-only, so every foreground client can reconstruct the
             // complete queue even if APNs/FCM was delayed or lost. Restricted credentials must never learn
@@ -566,25 +568,25 @@ class RequestRouter(
                 sink.emit(PendingApprovals(registry.pendingApprovals(shell.pendingApprovals() + exports.pendingApprovals())))
             }
 
-            is ListSessions -> emitSessions(frame.workdir, sink, caps, listingLane)
+            is ListSessions -> emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
 
             // session groups (issue #119): mutate the daemon-side group store, then re-push this workdir's
             // session list so the grouping change reflects immediately (same response path as ListSessions).
             is GroupCreate -> {
                 SessionGroups.create(groupWorkdir(frame.workdir), frame.name)
-                emitSessions(frame.workdir, sink, caps, listingLane)
+                emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
             }
             is GroupRename -> {
                 SessionGroups.rename(groupWorkdir(frame.workdir), frame.groupId, frame.name)
-                emitSessions(frame.workdir, sink, caps, listingLane)
+                emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
             }
             is GroupDelete -> {
                 SessionGroups.delete(groupWorkdir(frame.workdir), frame.groupId)
-                emitSessions(frame.workdir, sink, caps, listingLane)
+                emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
             }
             is GroupAssign -> {
                 SessionGroups.assign(groupWorkdir(frame.workdir), frame.sessionId, frame.groupId)
-                emitSessions(frame.workdir, sink, caps, listingLane)
+                emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
             }
 
             // session archive (issue #202): same daemon-side-truth + re-push contract as the groups above.
@@ -605,7 +607,7 @@ class RequestRouter(
                 // the emit is gated too, not just the mutation: emitArchivedSessions is a whole-machine
                 // enumeration with no scope filter, so a non-owner must never reach it through this door
                 if (owner && frame.fromArchiveView) scope.launch { emitArchivedSessions(sink, caps) }
-                else emitSessions(frame.workdir, sink, caps, listingLane)
+                else emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
             }
             // a multi-project scan → off the inbound pump like FetchUsage. Owner only: this is a
             // cross-project discovery surface, strictly more than any per-dir listing.
@@ -636,7 +638,7 @@ class RequestRouter(
             // the re-pushed Sessions (the group ops' refresh contract); failure with a PocketError.
             is RenameSession -> scope.launch {
                 val err = registry.renameSession(groupWorkdir(frame.workdir), frame.sessionId, frame.title)
-                if (err == null) emitSessions(frame.workdir, sink, caps, listingLane)
+                if (err == null) emitSessions(frame.workdir, sink, caps, listingLane, isOwner(origin))
                 else sink.emit(PocketError("rename_failed", err))
             }
 
@@ -1138,10 +1140,19 @@ class RequestRouter(
         }
         // the snapshot rides only to a connection that declared it: an undeclared peer reads today's row shape
         val observationCapable = caps.supportsSessionObservation
-        val gated = if (observationCapable) sink else OutboundSink { f ->
-            sink.emit(if (f is dev.ccpocket.protocol.ManagedSessionsState) dev.ccpocket.daemon.session.ManagedSessionService.stripObservation(f) else f)
-        }
-        svc.accept(frame, if (observationCapable) sink else KeyedSink(sinkKey(sink), gated), sinkKey(sink)) { agent -> capsAllow(caps, agent) }
+        val progressCapable = caps.supportsSessionProgress
+        val gated = if (observationCapable && progressCapable) sink else KeyedSink(sinkKey(sink), OutboundSink { f ->
+            var state = f
+            if (state is dev.ccpocket.protocol.ManagedSessionsState) {
+                if (!observationCapable) state = dev.ccpocket.daemon.session.ManagedSessionService.stripObservation(state)
+                if (!progressCapable) state = state.copy(
+                    items = state.items?.map { it.copy(summary = it.summary?.copy(progress = null)) },
+                    entry = state.entry?.let { it.copy(summary = it.summary?.copy(progress = null)) },
+                )
+            }
+            sink.emit(state)
+        })
+        svc.accept(frame, gated, sinkKey(sink)) { agent -> capsAllow(caps, agent) }
     }
 
 
@@ -1275,12 +1286,13 @@ class RequestRouter(
      * With a [lane] the reply is produced on that lane instead of the caller's loop ([listingLaneFor]) and
      * this returns as soon as it is queued.
      */
-    private suspend fun emitSessions(workdir: String, sink: OutboundSink, caps: ClientCapsHolder? = null, lane: String? = null) {
-        if (lane == null) return emitSessionsNow(workdir, sink, caps)
+    private suspend fun emitSessions(workdir: String, sink: OutboundSink, caps: ClientCapsHolder?, lane: String?, owner: Boolean) {
+        val includeProgress = owner && caps?.supportsSessionProgress == true
+        if (lane == null) return emitSessionsNow(workdir, sink, caps, includeProgress)
         // send, not trySend: when the lane is full the caller waits its turn rather than jumping the queue
         listingLaneFor(lane).send {
             try {
-                emitSessionsNow(workdir, sink, caps)
+                emitSessionsNow(workdir, sink, caps, includeProgress)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 // inline, the transport's own catch answers a failed request; out here nothing else would
@@ -1326,7 +1338,7 @@ class RequestRouter(
         }
     }
 
-    private suspend fun emitSessionsNow(workdir: String, sink: OutboundSink, caps: ClientCapsHolder?) {
+    private suspend fun emitSessionsNow(workdir: String, sink: OutboundSink, caps: ClientCapsHolder?, includeProgress: Boolean) {
         val busy = registry.busySessionIds()
         val wd = groupWorkdir(workdir)
         var items = registry.listSessions(wd).map { if (it.sessionId in busy) it.copy(busy = true) else it }
@@ -1337,7 +1349,11 @@ class RequestRouter(
         if (archived.isNotEmpty()) items = items.filter { it.sessionId !in archived }
         // wire-compat (ClientCaps): an undeclared client would drop this WHOLE frame on one opencode/kimi row
         items = items.filter { capsAllow(caps, it.agent) }
-        items = items.map { if (it.firstPrompt.length > SESSION_PROMPT_CLIP) it.copy(firstPrompt = it.firstPrompt.take(SESSION_PROMPT_CLIP)) else it }
+        // Bound the extra payload even for projects with thousands of historical sessions.
+        items = items.mapIndexed { index, row ->
+            row.copy(firstPrompt = row.firstPrompt.take(SESSION_PROMPT_CLIP),
+                progress = row.progress.takeIf { includeProgress && index < 100 })
+        }
         val groups = SessionGroups.groupsFor(wd)
         // renameSupported (issue #158) / archiveSupported (issue #202): this daemon serves both
         sink.emit(
@@ -1369,7 +1385,7 @@ class RequestRouter(
         // and never reads firstPrompt, so clipping it costs nothing.
         sink.emit(
             ArchivedSessions(
-                rows.take(MAX_ARCHIVE_ROWS).map { it.copy(firstPrompt = it.firstPrompt.take(ARCHIVE_PROMPT_CLIP)) },
+                rows.take(MAX_ARCHIVE_ROWS).map { it.copy(firstPrompt = it.firstPrompt.take(ARCHIVE_PROMPT_CLIP), progress = null) },
             ),
         )
     }

@@ -109,7 +109,15 @@ data class DkSession(
     val unavailable: Boolean = false,
     // #360: the same native id is a session of another agent too, so its group placement cannot be attributed
     val ambiguous: Boolean = false,
+    val progress: dev.ccpocket.protocol.SessionProgress? = null,
+    val possibleQuestion: Boolean = false,
+    val childActive: Boolean = false,
+    val unseen: Boolean = false,
+    val processCount: Int = 1,
+    val tag: String? = null,
 ) {
+    val section get() = dev.ccpocket.app.data.focusSection(pending > 0, possibleQuestion, running, unseen)
+    val displayTitle get() = tag?.let { "#$it · $title" } ?: title
     /** List identity: the same native id under two agents is two rows (Claude keeps the bare id). */
     val rowKey: String get() = dev.ccpocket.app.data.managedRowKeyOf(agent, sessionId)
 }
@@ -440,20 +448,15 @@ interface DesktopModel {
     val running: List<Pair<DkMachine, DkProject>>
         get() = machines.flatMap { m -> m.projects.filter { it.running }.map { m to it } }
 
-    /**
-     * RUNNING rows minus projects already represented by a pinned session known to be running there —
-     * so one piece of live work never shows twice in the sidebar. Unknown state (remote pins) keeps the row.
-     */
+    /** A project stays visible while it has any unpinned live work. */
     val runningVisible: List<Pair<DkMachine, DkProject>>
-        get() = running.filterNot { (m, p) ->
-            pins.any { it.accountId == m.computer.accountId && it.cwd == p.path && liveSession(it.sessionId)?.running == true }
-        }
+        get() = runningRows.map { it.machine to it.project }.distinct()
 
     /**
      * The live sessions this shell can NAME inside [p] on [m] (issue #358) — the RUNNING zone's per-session
      * rows are built from these.
      *
-     * Local facts only, no new wire: the listed project's [sessions] and RECENT's group snapshots, both of
+     * The default sources are the listed project's [sessions] and RECENT's group snapshots, both of
      * which describe the machine currently being driven. Another machine reaches us through its satellite
      * link, which carries [DkProject.running] and no session list at all — hence the `active` gate and the
      * empty answer that sends [runningRows] back to one row per project.
@@ -464,18 +467,27 @@ interface DesktopModel {
     fun runningSessionsIn(m: DkMachine, p: DkProject): List<DkSession> {
         if (!m.active) return emptyList()
         val known = (sessionGroups.firstOrNull { sameDirPath(it.path, p.path) }?.sessions ?: emptyList()) + sessions
-        return known.filter { it.running && it.cwd.isNotBlank() && sameDirPath(it.cwd, p.path) }
-            .distinctBy { it.sessionId }
+        return known.filter {
+            (it.running || it.possibleQuestion || it.unseen || (it.pending > 0 && it.progress != null)) &&
+                !it.unavailable && it.cwd.isNotBlank() && sameDirPath(it.cwd, p.path)
+        }.distinctBy { it.rowKey }
     }
 
     /**
-     * [runningVisible] expanded to one row per running SESSION wherever the sessions are knowable (#358),
+     * [running] expanded to one row per running SESSION wherever the sessions are knowable (#358),
      * else the project row it has always been — the degrade path, not a special case.
      */
     val runningRows: List<DkRunningRow>
-        get() = runningVisible.flatMap { (m, p) ->
-            runningSessionsIn(m, p).takeIf { it.isNotEmpty() }?.map { DkRunningRow(m, p, it) }
-                ?: listOf(DkRunningRow(m, p))
+        get() = running.flatMap { (m, p) ->
+            val named = runningSessionsIn(m, p)
+            if (named.isEmpty()) return@flatMap listOf(DkRunningRow(m, p))
+            val tags = dev.ccpocket.app.ui.session.duplicateTags(named.map { it.rowKey to it.title })
+            named.filterNot { s ->
+                s.running && s.pending == 0 && pins.any { pin ->
+                    pin.accountId == m.computer.accountId && sameDirPath(pin.cwd, p.path) &&
+                        pin.agent == s.agent && pin.sessionId == s.sessionId
+                }
+            }.map { s -> DkRunningRow(m, p, if (s.tag != null) s else s.copy(tag = tags[s.rowKey])) }
         }
 
     /** Open a RUNNING row: the focused machine opens in place; another machine switches over then opens. */

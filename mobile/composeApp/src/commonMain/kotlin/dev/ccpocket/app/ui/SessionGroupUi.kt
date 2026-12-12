@@ -125,7 +125,11 @@ internal fun NewGroupRow(onClick: () -> Unit) {
 
 /** Text-input dialog reused for creating and renaming a group. [initial] seeds the field (rename). */
 @Composable
-private fun GroupNameDialog(title: String, initial: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun RenameSessionDialog(initial: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) =
+    GroupNameDialog(stringResource(Res.string.session_rename), initial, onConfirm, onDismiss, session = true)
+
+@Composable
+private fun GroupNameDialog(title: String, initial: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit, session: Boolean = false) {
     var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -137,7 +141,7 @@ private fun GroupNameDialog(title: String, initial: String, onConfirm: (String) 
             OutlinedTextField(
                 name, { name = it },
                 singleLine = true,
-                placeholder = { Text(stringResource(Res.string.group_name_hint)) },
+                placeholder = { Text(stringResource(if (session) Res.string.session_rename_hint else Res.string.group_name_hint)) },
                 modifier = Modifier.fillMaxWidth(),
             )
         },
@@ -203,6 +207,7 @@ internal fun MoveSessionSheet(
     groups: List<SessionGroup>,
     onAssign: (String?) -> Unit,
     onArchive: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sectioned = groups.isNotEmpty() && onArchive != null
@@ -232,8 +237,11 @@ internal fun MoveSessionSheet(
             if (session.group != null) {
                 SheetActionRow(stringResource(Res.string.group_move_out), Tok.tx2) { onAssign(null); onDismiss() }
             }
+            if (sectioned) SheetSectionLabel(stringResource(Res.string.session_section), top = 16.dp)
+            onRename?.let { rename ->
+                SheetActionRow(stringResource(Res.string.session_rename), Tok.tx) { rename(); onDismiss() }
+            }
             onArchive?.let { archive ->
-                if (sectioned) SheetSectionLabel(stringResource(Res.string.session_section), top = 16.dp)
                 SheetActionRow(
                     stringResource(Res.string.archive_session), Tok.tx,
                     // the sub-line is what separates this from the desktop's local hover-✕: archiving is

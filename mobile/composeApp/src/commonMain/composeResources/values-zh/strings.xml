@@ -58,7 +58,9 @@
     <string name="exit">退出</string>
     <string name="filter_hint">筛选项目</string>
     <string name="history_badge">历史</string>
-    <string name="dir_open_sessions">进行中的会话</string>
+    <string name="dir_open_sessions">已打开的会话</string>
+    <string name="dir_show_idle">展开其余 %1$d 个空闲会话</string>
+    <string name="dir_hide_idle">收起空闲会话</string>
     <string name="dir_projects">项目</string>
     <string name="dir_sessions_opening">正在打开 %1$s…</string>
     <string name="dir_sessions_open_timeout">还没有收到电脑对 %1$s 的回复。会话很多或网络较慢时可能需要更久，点这里重试。</string>
@@ -96,6 +98,12 @@
     <string name="st_also_running">仍在运行</string>
 
     <!-- ── Mobile UI 2.0 · 会话列表 ───────────────────────────────── -->
+    <string name="ses_pending">需要你处理</string>
+    <string name="ses_possible">可能需要你处理</string>
+    <string name="ses_question_hint">可能待确认</string>
+    <string name="ses_child">子任务有进展</string>
+    <string name="ses_processes">%1$d 个进程</string>
+    <string name="ses_other_open">其他已打开</string>
     <string name="ses_active">进行中</string>
     <string name="ses_recent">最近</string>
     <string name="ses_conn_online">在线</string>

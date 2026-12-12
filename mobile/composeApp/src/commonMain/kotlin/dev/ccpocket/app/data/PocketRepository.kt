@@ -934,8 +934,39 @@ class PocketRepository(
         workingSetKey(accountId)?.let { decodeWorkingSet(SecureStore.getString(it)) } ?: emptyList(),
     )
 
-    /** Sessions whose real work (`executing || busy`) settled while the user was looking at something
-     *  ELSE. Cleared per-session only after an authoritative open; per-machine and in-memory by design. */
+    private var results = SessionResults()
+    private var resultsAccount: String? = null
+    private fun resultPositions(): SessionResults {
+        val account = paired.value?.accountId.takeUnless { demoMode.value }
+        if (account != resultsAccount) {
+            results = SessionResults(account?.let { SecureStore.getString("session_results:$it") })
+            resultsAccount = account
+        }
+        return results
+    }
+
+    private fun saveResults() {
+        resultsAccount?.let { account ->
+            results.changes()?.let { SecureStore.putString("session_results:$account", it) }
+        }
+    }
+
+    private fun noteProgress(id: String, agent: AgentKind?, progress: dev.ccpocket.protocol.SessionProgress?) {
+        if (progress == null) return
+        val visible = inForeground && id == openSessionId() && (agent == null || sessionAgent.value == null || agent == sessionAgent.value)
+        val unread = resultPositions().observe(managedRowKeyOf(agent, id), progress, visible)
+        if (unread && id !in unseenSessions.value) unseenSessions.value = unseenSessions.value + id
+    }
+
+    /** A tentative prompt belongs only to an open, idle session's most recent reply. */
+    fun possibleQuestion(s: dev.ccpocket.protocol.ActiveSession): Boolean {
+        val p = s.progress ?: return false
+        return !s.executing && !s.busy && !s.childActive && p.completed && p.possibleQuestion &&
+            epochMillis() - p.at in -60_000..86_400_000 &&
+            !resultPositions().hasSeen(managedRowKeyOf(s.agent, s.sessionId), p.at)
+    }
+
+    /** Actual results missed while away. Older daemons retain the in-memory work → idle fallback. */
     val unseenSessions = mutableStateOf<Set<String>>(emptySet())
 
     /** Session ids the LAST project list reported as actually working — the work→idle edge detector. */
@@ -954,15 +985,13 @@ class PocketRepository(
      * daemon re-lists, a session is opened, or a turn finishes elsewhere.
      */
     fun workingSet(): SessionWorkingSet = buildWorkingSet(
-        running = runningSessions(directories.toList()),
+        running = runningSessions(directories.toList(), ::possibleQuestion),
         mru = workingSetMru.toList(),
         currentSessionId = openSessionId(),
         currentDirKey = workdir.value,
         currentTitle = chatTitle.value,
         unseen = unseenSessions.value,
-        // approvals stays empty by construction today: the daemon binds an ask to the connection that
-        // opened its conversation, so this client only ever holds the CURRENT session's ask (see
-        // fleetAttention). The seam is here for when asks go account-wide — no other change needed.
+        approvals = pendingApprovals.values.mapNotNullTo(mutableSetOf()) { it.sessionId },
     )
 
     /** Current work for display from the latest directory snapshot. This intentionally includes the
@@ -997,25 +1026,34 @@ class PocketRepository(
         // the demo walks fake projects — it may drive the switcher, but it must never write them into
         // the real store (same rule the rest of demo mode follows: no persistence, no network)
         if (!demoMode.value) workingSetKey()?.let { SecureStore.putString(it, encodeWorkingSet(workingSetMru.toList())) }
-        if (markSeen && sessionId in unseenSessions.value) unseenSessions.value = unseenSessions.value - sessionId
+        if (markSeen) {
+            resultPositions().seen(managedRowKeyOf(agent ?: known?.agent, sessionId))
+            saveResults()
+            if (sessionId in unseenSessions.value) unseenSessions.value = unseenSessions.value - sessionId
+        }
     }
 
     /** Fold a fresh project list into the finished-while-away marks. Only daemon-reported work
      *  (`executing || busy`) participates; a merely live/idle process is not a running task. Marks are
      *  retained even for sessions never opened on this client so a later Sessions list can surface them.
-     *  The set is process-local and reset on disconnect, so this does not create a durable notification log. */
+     *  A newer explicit transcript end also survives reconnect via SessionResults. */
     private fun noteWorkingSessions() {
         val observedRows = runningSessions(directories.toList())
         val nowRows = observedRows.filter { it.executing && it.workStateAuthoritative }
         val now = nowRows.map { it.sessionId }.toSet()
-        val settled = observedRows.filterTo(mutableListOf()) { !it.executing && it.workStateAuthoritative }
+        val settled = observedRows.filterTo(mutableListOf()) {
+            !it.executing && it.workStateAuthoritative && it.progress?.completed != false
+        }
             .mapTo(mutableSetOf()) { it.sessionId }
         val before = unseenSessions.value
+        for (directory in directories) for (s in directory.activeSessions) noteProgress(s.sessionId, s.agent, s.progress)
+        saveResults()
         val marked = markFinishedAway(lastWorkingSessions, settled, openSessionId(), unseenSessions.value)
-        if (marked != before) unseenSessions.value = marked
+        if (marked != unseenSessions.value) unseenSessions.value = marked
         val newlyFinished = marked - before
         val listedDir = sessionsDir.value
-        if (listedDir != null && newlyFinished.any { sameDirPath(lastWorkingDirectories[it], listedDir) }) {
+        if (listedDir != null && newlyFinished.isNotEmpty() && (newlyFinished.any { sameDirPath(lastWorkingDirectories[it], listedDir) } ||
+                observedRows.any { it.sessionId in newlyFinished && sameDirPath(it.dirKey, listedDir) })) {
             // A session started on another client may not exist in our stale Sessions snapshot yet.
             // Refresh exactly on a completion edge so its NEW_RESULT row becomes renderable immediately.
             scope.launch { runCatching { send(ListSessions(listedDir)) } }
@@ -1492,6 +1530,7 @@ class PocketRepository(
     private var openGen = 0                                  // generation counter matching each openSession call to its own safety-net timer
     private var openDispatchedGen = 0                        // current generation has reached its OpenSession send (#235 identity handoff)
     private val appIsForeground = mutableStateOf(true)
+    val inForeground: Boolean get() = appIsForeground.value
     private var connectionRecovery: ProductOutcome? = null
     private var connectionDiagnostic: OperationTrace? = null
     private var connectionDiagnosticEnded = false
@@ -3229,6 +3268,7 @@ class PocketRepository(
         // #165/#239: the work→idle detector is per-MACHINE state. Carrying this machine's ids into the
         // next one's first project list would mark every one of them "finished while you were away".
         lastWorkingSessions = emptySet(); lastWorkingDirectories = emptyMap(); unseenSessions.value = emptySet()
+        resultsAccount = null; results = SessionResults()
         directories.clear(); sessions.clear(); transcript.clearMessages(); pendingImages.clear(); clearFileUploads(); clearBackgroundJobs()
         resetHistoryPaging() // #147: the transcript left with messages — so must its cursor
         // …and the recently left sessions with it: every way off this computer comes through here (exit, unpair,
@@ -3621,7 +3661,7 @@ class PocketRepository(
 
     /** What this build declares to the daemon. One definition, because it is sent from two places. */
     private fun clientCaps() =
-        ClientCaps(supportsAgents = listOf(AGENT_WIRE_OPENCODE, AGENT_WIRE_KIMI, AGENT_WIRE_ZCODE, AGENT_WIRE_DSH), supportsApprovalV2 = true, supportsDiagnostics = true, supportsProjectPins = true, supportsManagedSessions = true, supportsToolOutcomes = true, maxFrameBytes = dev.ccpocket.app.net.RelayE2EConnection.MAX_FRAME_BYTES, supportsVoiceMemo = true, supportsSessionObservationV1 = true,
+        ClientCaps(supportsAgents = listOf(AGENT_WIRE_OPENCODE, AGENT_WIRE_KIMI, AGENT_WIRE_ZCODE, AGENT_WIRE_DSH), supportsApprovalV2 = true, supportsDiagnostics = true, supportsProjectPins = true, supportsManagedSessions = true, supportsToolOutcomes = true, maxFrameBytes = dev.ccpocket.app.net.RelayE2EConnection.MAX_FRAME_BYTES, supportsVoiceMemo = true, supportsSessionObservationV1 = true, supportsSessionProgress = true,
             // lean history (SLOW-LINK-RESILIENCE §6): both are promises about what the chat UI does, so they
             // follow the UI that is running — see [leanHistory]
             supportsImagePreviews = leanHistory, supportsShortHistoryWindow = leanHistory,
@@ -4539,6 +4579,10 @@ class PocketRepository(
                     // seen. If the user backs out before the next directory poll, do not reinterpret the
                     // delayed executing→idle snapshot as a result completed while away. Real background
                     // work will re-enter the baseline on that poll and can still finish unseen later.
+                    f.endedAt?.let {
+                        resultPositions().seen(managedRowKeyOf(sessionAgent.value, sid), it)
+                        saveResults()
+                    }
                     if (backgroundJobs.none { it.status == JobStatus.RUNNING }) noteCurrentSettledSeen(sid)
                     val i = sessions.indexOfFirst { it.sessionId == sid }
                     if (i >= 0 && sessions[i].live) sessions[i] = sessions[i].copy(live = false)
@@ -6078,6 +6122,10 @@ class PocketRepository(
             legacySessions, managed, if (capable) daemonManagedAgents.value else emptySet(), dir,
             awaitingFirstRead = awaiting, keepFromDaemon = keep,
         )
+        for (row in merged.rows.take(100)) {
+            if (row.observation?.readOnly != true) noteProgress(row.sessionId, row.agent, row.progress)
+        }
+        saveResults()
         replace(sessions, merged.rows)
         managedList.value = managed
         managedMissing.value = merged.missing

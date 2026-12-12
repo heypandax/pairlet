@@ -2752,6 +2752,7 @@ class Conversation(
                             TurnDone(
                                 convoId, ev.finalText, usage, error = error,
                                 usageLimitResetAt = dev.ccpocket.daemon.relay.PushPolicy.usageLimitResetAtMs(error),
+                                endedAt = System.currentTimeMillis(),
                             ),
                         )
                         // degraded tracking: consecutive placeholder-only turns mark the session as likely

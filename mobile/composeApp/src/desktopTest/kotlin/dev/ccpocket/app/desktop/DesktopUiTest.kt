@@ -214,9 +214,9 @@ class DesktopUiTest {
     fun runningRowsDedupeAgainstRunningPins() {
         val m = SeedDesktopModel()
         assertEquals(3, m.running.size)
-        // pairlet is already represented by the running pin "Refactor auth module" — shown once, not twice
-        assertEquals(2, m.runningVisible.size)
-        assertTrue(m.runningVisible.none { it.second.name == "pairlet" })
+        // Only s1 is pinned. Its running sibling s2 must stay visible and open itself.
+        assertEquals(3, m.runningVisible.size)
+        assertEquals(listOf("s2"), m.runningRows.filter { it.project.name == "pairlet" }.map { it.session?.sessionId })
     }
 
     @Test
