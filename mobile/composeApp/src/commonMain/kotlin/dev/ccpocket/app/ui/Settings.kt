@@ -489,12 +489,13 @@ private fun AgentDefaultsPage(repo: PocketRepository) {
         repo.setDefaultEffortFor(defaultAgent, it)
     }
     if (fastModeAvailable(repo, defaultAgent)) {
-        Spacer(Modifier.height(10.dp))
-        ToggleRow(
-            label = stringResource(Res.string.fast_mode),
-            sub = stringResource(Res.string.fast_mode_detail),
-            checked = repo.defaultServiceTier.value == "priority",
-            onChange = { repo.setDefaultServiceTier(if (it) "priority" else null) },
+        SectionLabel(stringResource(Res.string.fast_mode))
+        val tiers = fastModeChoices(repo.serviceTierOptions(defaultAgent, defaultModel))
+        val labels = tiers.associateWith { fastModeLabel(it) }
+        SegmentedRow(tiers, repo.defaultServiceTier.value, label = { labels.getValue(it) }, onPick = repo::setDefaultServiceTier)
+        Text(
+            fastModeDetail(tiers), color = Tok.muted,
+            fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 10.dp, start = 2.dp),
         )
     }
 
@@ -642,7 +643,7 @@ private fun AgentDefaultsSummary(repo: PocketRepository, agent: AgentKind) {
             add(
                 SummaryPair(
                     stringResource(Res.string.fast_mode),
-                    stringResource(if (repo.defaultServiceTier.value == "priority") Res.string.value_on else Res.string.value_off),
+                    fastModeLabel(repo.defaultServiceTier.value),
                     mono = false,
                 ),
             )
@@ -1350,7 +1351,7 @@ private fun <T> SegmentedRow(options: List<T>, selected: T, label: (T) -> String
                 Text(
                     label(opt),
                     color = if (sel) Tok.base else Tok.tx2,
-                    fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace, fontSize = 11.sp, style = tightCenter(11.sp),
                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                     textAlign = TextAlign.Center,
                 )

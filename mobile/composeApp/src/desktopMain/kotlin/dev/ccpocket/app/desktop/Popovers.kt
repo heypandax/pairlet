@@ -92,6 +92,10 @@ import dev.ccpocket.app.resources.qa_compact
 import dev.ccpocket.app.resources.qa_terminal
 import dev.ccpocket.app.resources.quick_actions_title
 import dev.ccpocket.app.resources.fast_mode
+import dev.ccpocket.app.ui.fastModeDetail
+import dev.ccpocket.app.ui.fastModeChoices
+import dev.ccpocket.app.ui.fastModeLabel
+import dev.ccpocket.app.data.advertisesFastTier
 import dev.ccpocket.app.resources.value_off
 import dev.ccpocket.app.resources.value_on
 import dev.ccpocket.app.resources.value_default
@@ -524,7 +528,7 @@ private fun NewSessionPresetRow(presets: List<AgentPresetInfo>, chosen: String?,
 // Mirrors mobile's QuickActionsSheet so the two shells stay in sync (mobile moved the mode
 // switch here off the top bar); drives the same repo verbs via DesktopModel. Model is no longer
 // a page here — the row shortcuts to the composer chip's anchored popover (issue #157).
-private enum class QaPage { MAIN, EFFORT, MODE, THINKING }
+private enum class QaPage { MAIN, EFFORT, MODE, THINKING, FAST }
 
 @Composable
 fun QuickActionsPopover(model: DesktopModel, onDismiss: () -> Unit) {
@@ -563,14 +567,11 @@ fun QuickActionsPopover(model: DesktopModel, onDismiss: () -> Unit) {
                         chevron = true,
                     ) { page = QaPage.THINKING }
                 }
-                if (model.serviceTierOptions().any { it.id == "priority" }) {
+                if (!model.observing && advertisesFastTier(model.serviceTierOptions())) {
                     QaRow(
                         stringResource(Res.string.fast_mode),
-                        value = stringResource(if (model.chatServiceTier == "priority") Res.string.value_on else Res.string.value_off),
-                    ) {
-                        model.switchServiceTier(if (model.chatServiceTier == "priority") null else "priority")
-                        onDismiss()
-                    }
+                        value = fastModeLabel(model.chatServiceTier), chevron = true,
+                    ) { page = QaPage.FAST }
                 }
                 val modeChoices = desktopModeChoices(
                     model.chatAgent,
@@ -599,6 +600,17 @@ fun QuickActionsPopover(model: DesktopModel, onDismiss: () -> Unit) {
                 model.effortOptions().forEach { opt ->
                     QaOption(opt, opt.equals(model.chatEffort, true)) { model.switchEffort(opt); onDismiss() }
                 }
+            }
+            QaPage.FAST -> {
+                QaBack(stringResource(Res.string.fast_mode)) { page = QaPage.MAIN }
+                val choices = fastModeChoices(model.serviceTierOptions())
+                choices.forEach { tier ->
+                    QaOption(fastModeLabel(tier), model.chatServiceTier == tier) {
+                        model.switchServiceTier(tier)
+                        onDismiss()
+                    }
+                }
+                Text(fastModeDetail(choices), color = Tok.muted, fontFamily = Dk.ui, fontSize = 12.sp)
             }
             QaPage.THINKING -> {
                 QaBack(stringResource(Res.string.label_thinking)) { page = QaPage.MAIN }

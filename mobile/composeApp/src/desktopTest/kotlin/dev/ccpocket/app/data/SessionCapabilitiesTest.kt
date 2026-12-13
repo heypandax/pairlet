@@ -67,6 +67,79 @@ class SessionCapabilitiesTest {
     }
 
     @Test
+    fun newSessionFastDefaultIsScopedToSupportedCodexModels() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val sent = mutableListOf<Frame>()
+        val repo = repo(scope, sent)
+        try {
+            repo.setDefaultModelFor(AgentKind.CODEX, null)
+            repo.setDefaultServiceTier("priority")
+            repo.receiveForTest(
+                ModelsList(
+                    agent = AgentKind.CODEX, models = listOf("gpt-old"), configuredModel = "gpt-old",
+                    modelCapabilities = listOf(ModelCapabilities("gpt-old")), supportsStandardSpeed = true,
+                ),
+            )
+            repo.openSession("/tmp/standard-only", agent = AgentKind.CODEX)
+            assertNull(sent.filterIsInstance<OpenSession>().single().serviceTier)
+            assertEquals("priority", repo.defaultServiceTier.value)
+            repo.backToBrowse()
+            repo.setDefaultServiceTier("default")
+            repo.openSession("/tmp/non-codex", agent = AgentKind.CLAUDE)
+            assertNull(sent.filterIsInstance<OpenSession>().last().serviceTier)
+        } finally {
+            repo.setDefaultServiceTier(null)
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun fastOffSurvivesCatalogRefreshModelSwitchAndSessionReopen() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val sent = mutableListOf<Frame>()
+        val repo = repo(scope, sent)
+        val model = "gpt-5.6-sol"
+        val wd = "/tmp/fast-mode"
+        val catalog = ModelsList(
+            agent = AgentKind.CODEX, models = listOf("gpt-old", model),
+            configuredModel = model, supportsStandardSpeed = true,
+            modelCapabilities = listOf(
+                ModelCapabilities("gpt-old"),
+                ModelCapabilities(model, serviceTiers = listOf(ModelServiceTier("priority"))),
+            ),
+        )
+        try {
+            repo.setDefaultModelFor(AgentKind.CODEX, null)
+            repo.setDefaultServiceTier("default")
+            repo.receiveForTest(catalog)
+            assertEquals(listOf("priority", "default"), repo.serviceTierOptions(AgentKind.CODEX, null).map { it.id })
+            repo.openSession(wd, agent = AgentKind.CODEX)
+            val open = sent.filterIsInstance<OpenSession>().single()
+            assertNull(open.model)
+            assertEquals("default", open.serviceTier)
+            repo.setDefaultModelFor(AgentKind.CODEX, model)
+            repo.receiveForTest(catalog)
+            assertEquals("default", repo.defaultServiceTier.value)
+            val live = SessionLive("fast", wd, "sid-fast", agent = AgentKind.CODEX, model = model, serviceTier = "priority")
+            repo.receiveForTest(live)
+            repo.switchServiceTier("default")
+            assertEquals(SwitchServiceTier("fast", "default"), sent.filterIsInstance<SwitchServiceTier>().single())
+            repo.receiveForTest(live.copy(serviceTier = "default"))
+            repo.switchModel("gpt-old")
+            assertEquals("default", repo.serviceTier.value)
+            repo.backToBrowse()
+            repo.setDefaultServiceTier("priority")
+            sent.clear()
+            repo.openSession(wd, resumeId = "sid-fast", agent = AgentKind.CODEX)
+            assertEquals("default", sent.filterIsInstance<OpenSession>().single().serviceTier)
+        } finally {
+            repo.setDefaultModelFor(AgentKind.CODEX, null)
+            repo.setDefaultServiceTier(null)
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun cliDefaultModelDoesNotBorrowTheFirstAdvertisedModelsCapabilities() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val sent = mutableListOf<Frame>()
@@ -412,6 +485,7 @@ class SessionCapabilitiesTest {
             repo.backToBrowse()
             repo.setDefaultModelFor(AgentKind.CODEX, "gpt-5.6-sol")
             repo.setDefaultEffortFor(AgentKind.CODEX, "ultra")
+            repo.setDefaultServiceTier("priority")
             sent.clear()
 
             repo.openSession("/tmp/saved-null", resumeId = "saved-null-sid", agent = AgentKind.CODEX)
@@ -419,9 +493,11 @@ class SessionCapabilitiesTest {
             val open = sent.filterIsInstance<OpenSession>().single()
             assertNull(open.model)
             assertNull(open.effort)
+            assertNull(open.serviceTier)
         } finally {
             repo.setDefaultModelFor(AgentKind.CODEX, null)
             repo.setDefaultEffortFor(AgentKind.CODEX, null)
+            repo.setDefaultServiceTier(null)
             scope.cancel()
         }
     }
@@ -434,6 +510,7 @@ class SessionCapabilitiesTest {
         try {
             repo.setDefaultModelFor(AgentKind.CODEX, "gpt-5.6-sol")
             repo.setDefaultEffortFor(AgentKind.CODEX, "ultra")
+            repo.setDefaultServiceTier("priority")
             sent.clear()
 
             repo.openSession("/tmp/remote-history", resumeId = "not-on-this-device", agent = AgentKind.CODEX)
@@ -441,9 +518,11 @@ class SessionCapabilitiesTest {
             val open = sent.filterIsInstance<OpenSession>().single()
             assertNull(open.model)
             assertNull(open.effort)
+            assertNull(open.serviceTier)
         } finally {
             repo.setDefaultModelFor(AgentKind.CODEX, null)
             repo.setDefaultEffortFor(AgentKind.CODEX, null)
+            repo.setDefaultServiceTier(null)
             scope.cancel()
         }
     }
@@ -533,6 +612,7 @@ class SessionCapabilitiesTest {
             )
             repo.setDefaultModelFor(AgentKind.CODEX, "gpt-5.6-sol")
             repo.setDefaultEffortFor(AgentKind.CODEX, "ultra")
+            repo.setDefaultServiceTier("priority")
             sent.clear()
 
             repo.takeOver()
@@ -541,9 +621,11 @@ class SessionCapabilitiesTest {
             assertTrue(open.takeOver)
             assertNull(open.model)
             assertNull(open.effort)
+            assertNull(open.serviceTier)
         } finally {
             repo.setDefaultModelFor(AgentKind.CODEX, null)
             repo.setDefaultEffortFor(AgentKind.CODEX, null)
+            repo.setDefaultServiceTier(null)
             scope.cancel()
         }
     }

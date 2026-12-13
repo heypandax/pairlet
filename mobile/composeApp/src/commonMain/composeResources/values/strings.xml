@@ -766,7 +766,8 @@
          reject thinking content entirely; this switch turns extended thinking off for them. -->
     <string name="label_thinking">Extended thinking</string>
     <string name="fast_mode">Fast</string>
-    <string name="fast_mode_detail">Codex priority service tier · faster responses with increased usage</string>
+    <string name="fast_mode_legacy">Fast uses more quota. CLI default may already enable Fast. Update the Pairlet daemon to force standard speed.</string>
+    <string name="fast_mode_detail">Fast uses more quota for quicker responses. Off uses standard speed. CLI default uses the existing thread or computer settings.</string>
     <string name="value_on">On</string>
     <string name="value_off">Off</string>
     <string name="label_mode">Mode</string>

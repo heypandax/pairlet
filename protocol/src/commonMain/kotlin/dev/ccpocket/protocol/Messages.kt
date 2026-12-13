@@ -179,7 +179,7 @@ data class OpenSession(
      * Currently `"auto"` for Claude Code; [mode] stays DEFAULT as the safe fallback for an older daemon.
      */
     val permissionMode: String? = null,
-    /** Backend-native service tier. Codex `"priority"` is the Fast toggle; null follows CLI/account default. */
+    /** Backend-native service tier. Codex `"priority"` = Fast, `"default"` = standard speed, null follows the CLI. */
     val serviceTier: String? = null,
     /**
      * Extended-thinking toggle (Claude): null (the default) = don't touch it — the CLI's own default
@@ -286,7 +286,7 @@ data class SwitchMode(
     val permissionMode: String? = null,
 ) : ToDaemon
 
-/** Switch a backend-native service tier for subsequent turns. Null restores the CLI/account default. */
+/** Switch a backend-native service tier for subsequent turns. Null lets the CLI decide, including on resume. */
 @Serializable
 @SerialName("pocket/serviceTier.switch")
 data class SwitchServiceTier(
@@ -963,7 +963,7 @@ data class SessionLive(
     val origin: String? = null,
     /** Backend-native permission mode (currently Claude `"auto"`); null means use legacy [mode]. */
     val permissionMode: String? = null,
-    /** Backend-native service tier (Codex `"priority"` = Fast); null means account/default tier. */
+    /** Backend-native service tier (Codex `"priority"` = Fast, `"default"` = standard speed); null follows the CLI. */
     val serviceTier: String? = null,
     /** Daemon-authoritative display title. Additive so older peers ignore it and older daemons decode as null. */
     val title: String? = null,
@@ -2439,7 +2439,14 @@ data class ModelsList(
     /** [FetchModels.requestId] echoed back, on the immediate frame AND on the final one; null when the request
      *  carried none (or from an older daemon). Trailing + defaulted. */
     val requestId: String? = null,
+    /** Effective config/read model for this workdir, if resolved. A capability hint, never a model pin. */
+    val configuredModel: String? = null,
+    /** Accepts [STANDARD_SERVICE_TIER] to override a CLI configured for Fast. Old daemons filter it out. */
+    val supportsStandardSpeed: Boolean = false,
 ) : ToPhone
+
+/** Explicitly disable Fast. A missing serviceTier lets Codex inherit the thread or CLI settings. */
+const val STANDARD_SERVICE_TIER = "default"
 
 // ── model catalog provenance (Codex catalog cache, 2026-10) ──────────────────────────────────────────
 

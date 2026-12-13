@@ -58,6 +58,7 @@ import dev.ccpocket.app.resources.settings_default_agent
 import dev.ccpocket.app.resources.settings_manual_title
 import dev.ccpocket.app.resources.settings_paired_computers
 import dev.ccpocket.app.resources.settings_title
+import dev.ccpocket.app.resources.settings_option_cli_default
 import dev.ccpocket.app.resources.settings_troubleshooting
 import dev.ccpocket.app.resources.settings_usage
 import dev.ccpocket.app.resources.text_size_section
@@ -332,6 +333,7 @@ class SettingsIaTest {
                 ModelsList(
                     agent = AgentKind.CODEX,
                     models = listOf(model, "gpt-5.5"),
+                    supportsStandardSpeed = true,
                     modelCapabilities = listOf(
                         ModelCapabilities(
                             model = model,
@@ -487,13 +489,16 @@ class SettingsIaTest {
         }
     }
 
-    /** Off is written as Off — the row is present under the gate whichever way the stored value points. */
     @Test
-    fun theSummaryWritesFastOffWhenTheStoredTierIsNotPriority() {
+    fun theSummaryDistinguishesCliDefaultFromExplicitFastOff() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val repo = codexRepo(scope).apply { setDefaultServiceTier(null) }
         try {
             agentPage(repo) {
+                assertEquals(1, summaryPairs(str(Res.string.fast_mode), str(Res.string.settings_option_cli_default)))
+                onAllNodes(hasText(str(Res.string.value_off)) and hasClickAction()).onFirst().performScrollTo().performClick()
+                waitForIdle()
+                assertEquals("default", repo.defaultServiceTier.value)
                 assertEquals(1, summaryPairs(str(Res.string.fast_mode), str(Res.string.value_off)))
             }
         } finally {

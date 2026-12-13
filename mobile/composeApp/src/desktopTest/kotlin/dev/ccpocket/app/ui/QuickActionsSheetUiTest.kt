@@ -23,6 +23,9 @@ import dev.ccpocket.app.pairing.PairedDaemon
 import dev.ccpocket.app.present
 import dev.ccpocket.app.resources.Res
 import dev.ccpocket.app.resources.fast_mode
+import dev.ccpocket.app.resources.settings_option_cli_default
+import dev.ccpocket.app.resources.value_off
+import dev.ccpocket.app.resources.value_on
 import dev.ccpocket.app.resources.git_tab
 import dev.ccpocket.app.resources.label_effort
 import dev.ccpocket.app.resources.label_mode
@@ -186,6 +189,38 @@ class QuickActionsSheetUiTest {
         // …and the last row is still reachable, by scrolling rather than by shrinking the type
         onAllNodes(hasText(str(Res.string.qa_clear))).onFirst().performScrollTo().assertIsDisplayed()
         assertWithinViewport(str(Res.string.qa_clear))
+    }
+
+    @Test
+    fun fastPickerCanForceStandardSpeedEvenWithPrioritySelected() = sheet(
+        autoAdvance = true,
+        seed = {
+            val id = "gpt-5.6-sol"
+            receiveForTest(sessionLive().copy(agent = AgentKind.CODEX, model = id, serviceTier = "priority"))
+            receiveForTest(
+                ModelsList(
+                    agent = AgentKind.CODEX, models = listOf(id), supportsStandardSpeed = true,
+                    modelCapabilities = listOf(ModelCapabilities(id, serviceTiers = listOf(ModelServiceTier("priority")))),
+                ),
+            )
+        },
+    ) { repo ->
+        onAllNodes(hasText(str(Res.string.fast_mode))).onFirst().performClick()
+        waitForIdle()
+        assertTrue(present(str(Res.string.settings_option_cli_default)))
+        assertTrue(present(str(Res.string.value_on)))
+        onAllNodes(hasText(str(Res.string.value_off))).onFirst().performClick()
+        waitForIdle()
+        assertEquals("default", repo.serviceTier.value)
+    }
+
+    @Test
+    fun legacyDaemonDoesNotOfferAnOffChoiceItWillIgnore() = sheet(autoAdvance = true) {
+        onAllNodes(hasText(str(Res.string.fast_mode))).onFirst().performClick()
+        waitForIdle()
+        assertTrue(present(str(Res.string.settings_option_cli_default)))
+        assertTrue(present(str(Res.string.value_on)))
+        assertFalse(present(str(Res.string.value_off)))
     }
 
     @Test

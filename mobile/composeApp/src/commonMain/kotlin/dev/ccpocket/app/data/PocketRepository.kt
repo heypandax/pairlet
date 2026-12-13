@@ -221,6 +221,9 @@ import dev.ccpocket.protocol.DAEMON_SUPPORTED_AGENT_WIRES
 import dev.ccpocket.protocol.ClientCaps
 import dev.ccpocket.protocol.FetchPresets
 import dev.ccpocket.protocol.ModelsList
+import dev.ccpocket.protocol.ModelCapabilities
+import dev.ccpocket.protocol.ModelServiceTier
+import dev.ccpocket.protocol.STANDARD_SERVICE_TIER
 import dev.ccpocket.protocol.MODEL_CATALOG_SOURCE_DYNAMIC
 import dev.ccpocket.protocol.MODEL_CATALOG_SOURCE_DYNAMIC_UNCONFIRMED
 import dev.ccpocket.protocol.MODEL_CATALOG_SOURCE_BUILTIN
@@ -5661,7 +5664,7 @@ class PocketRepository(
         val modelId = defaultModelFor(AgentKind.CODEX) ?: return
         val row = caps.firstOrNull { it.model.equals(modelId, ignoreCase = true) } ?: return
         val tier = defaultServiceTier.value ?: return
-        if (row.serviceTiers.none { it.id == tier }) setDefaultServiceTier(null)
+        if (!row.acceptsServiceTier(tier)) setDefaultServiceTier(null)
     }
 
     /** Re-target the Codex catalog at [workdir] (an open session's directory changed, a new-session sheet opened
@@ -5716,9 +5719,7 @@ class PocketRepository(
      * preference other machines still support — and switching back never restored it. openSession AND
      * takeOver already clamp the effort to the machine's supported set at launch (knownEfforts /
      * supportedEfforts), so an unsupported preference is simply not sent where it doesn't fit and honoured
-     * where it does — non-destructively, restored on return. (The Codex service-tier reconcile below stays:
-     * its launch-time clamp isn't yet uniform across takeOver, so removing it could leak an unsupported
-     * tier — tracked with #274 as the same class, to be lifted once that clamp is uniform.) */
+     * where it does — non-destructively, restored on return. */
     private fun reconcileDefaultCapabilities(agent: AgentKind) {
         if (agent == AgentKind.CODEX) {
             val listed = agentModels[agent] ?: return
@@ -5730,9 +5731,7 @@ class PocketRepository(
         }
         val modelId = defaultModelFor(agent)
         modelCapabilities(agent, modelId)?.let { caps ->
-            if (agent == AgentKind.CODEX &&
-                defaultServiceTier.value != null && caps.serviceTiers.none { it.id == defaultServiceTier.value }
-            ) {
+            if (agent == AgentKind.CODEX && !caps.acceptsServiceTier(defaultServiceTier.value)) {
                 setDefaultServiceTier(null)
             }
         }
@@ -5749,7 +5748,27 @@ class PocketRepository(
     fun serviceTierOptions(
         agent: AgentKind = sessionAgent.value ?: AgentKind.CLAUDE,
         modelId: String? = model.value,
-    ) = modelCapabilities(agent, modelId)?.serviceTiers.orEmpty()
+    ): List<ModelServiceTier> {
+        val listed = agentModels[agent] ?: return emptyList()
+        // Use the project's resolved model only to show the picker. Never pin it on OpenSession.
+        val tiers = modelCapabilities(agent, modelId ?: listed.configuredModel)?.serviceTiers.orEmpty()
+        return if (listed.supportsStandardSpeed && advertisesFastTier(tiers) && tiers.none { it.id == STANDARD_SERVICE_TIER }) {
+            tiers + ModelServiceTier(STANDARD_SERVICE_TIER)
+        } else tiers
+    }
+
+    // Standard speed clears an override. Codex only lists *additional* tiers in model/list.
+    private fun ModelCapabilities.acceptsServiceTier(tier: String?): Boolean =
+        tier == null || tier == STANDARD_SERVICE_TIER || serviceTiers.any { it.id == tier }
+
+    private fun launchServiceTier(agent: AgentKind, modelId: String?, wd: String?, resumeId: String?): String? {
+        if (agent != AgentKind.CODEX) return null
+        // A remembered null is a deliberate CLI default, even if new sessions now force Fast.
+        val tier = if (resumeId == null) defaultServiceTier.value else sessionParams[resumeId]?.serviceTier
+        // A resumed thread can use a different model than the project's current default.
+        val effectiveModel = modelId ?: agentModels[agent]?.configuredModel?.takeIf { resumeId == null }
+        return tier?.takeIf { modelCapabilities(agent, effectiveModel, wd)?.acceptsServiceTier(it) != false }
+    }
 
     /** Whether [agent]'s daemon advertised the backend-native permission mode [id] (e.g. Claude `auto`).
      *  An older daemon that omits [ModelsList.permissionModes] reads false — the mode is never offered. */
@@ -7013,7 +7032,6 @@ class PocketRepository(
             } else {
                 null
         }
-        val knownCapabilities = modelCapabilities(openAgent, openModel, targetWorkdir = wd)
         val knownEfforts = supportedReasoningEfforts(openAgent, openModel, targetWorkdir = wd)
         // Same boundary for effort. A Codex resume never inherits a newly-selected default, while Claude
         // and the other existing backends retain their historical null/missing-row fallback.
@@ -7025,10 +7043,7 @@ class PocketRepository(
         val openEffort = requestedEffort.takeIf { candidate ->
             candidate == null || knownEfforts == null || candidate in knownEfforts
         }
-        val openServiceTier = (saved?.serviceTier ?: defaultServiceTier.value).takeIf { candidate ->
-            openAgent == AgentKind.CODEX &&
-                (candidate == null || knownCapabilities == null || knownCapabilities.serviceTiers.any { it.id == candidate })
-        }
+        val openServiceTier = launchServiceTier(openAgent, openModel, wd, resumeId)
         // UNKNOWN is not UNSUPPORTED: a cold open can precede the first ModelsList reply. The optional
         // field is safe for old peers to ignore; the UI still requires an explicit advertisement and
         // SessionLive remains authoritative about what the daemon actually applied.
@@ -9065,9 +9080,7 @@ class PocketRepository(
         val caps = modelCapabilities(activeAgent, target)
         val supportedEfforts = supportedReasoningEfforts(activeAgent, target)
         if (supportedEfforts != null && effort.value != null && effort.value !in supportedEfforts) switchEffort(null)
-        if (caps != null) {
-            if (serviceTier.value != null && caps.serviceTiers.none { it.id == serviceTier.value }) switchServiceTier(null)
-        }
+        if (caps?.acceptsServiceTier(serviceTier.value) == false) switchServiceTier(null)
     }
 
     /** Switch reasoning effort — routed through the daemon's `/effort` interception; applied on the next
@@ -9316,7 +9329,7 @@ class PocketRepository(
             }
             mode.value = defaultMode.value
             permissionMode.value = defaultPermissionMode.value.takeIf { agent == AgentKind.CLAUDE }
-            serviceTier.value = (saved?.serviceTier ?: defaultServiceTier.value).takeIf { agent == AgentKind.CODEX }
+            serviceTier.value = launchServiceTier(agent, takeoverModel, wd, sid)
             // #345: same per-session restore as openSession — a takeover must not silently re-enable thinking
             val takeoverThinking = thinkingForSession(sid, agent)
             thinking.value = takeoverThinking

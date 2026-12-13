@@ -54,7 +54,7 @@ import java.util.concurrent.TimeUnit
  *     ONLY their `type` — such an account cannot be told from another of the same kind.
  *  4. `config/read` takes an optional `cwd` and answers the EFFECTIVE config seen from there (project layers
  *     included); `model_provider` and `profile` are what decide which catalog a session in that directory
- *     runs against, so they travel with the pages too. Only those two keys are kept — never base URLs,
+ *     runs against, so they travel with the pages too. Only those keys and the configured model id are kept — never base URLs,
  *     env-key names or anything else from the config object.
  *  5. The daemon never reads `~/.codex/auth.json`; the app-server authenticates itself (same rule as
  *     [CodexQuotaService]). The account object is reduced to a hash before it leaves [CodexModelService].
@@ -82,6 +82,7 @@ object CodexCatalogRpc {
             val profile: String? = null,
             /** Set when `config/read` answered an error — provider/profile are then unknown, not "default". */
             val configError: String? = null,
+            val configuredModel: String? = null,
         ) : CatalogOutcome
 
         data class RpcError(val message: String) : CatalogOutcome
@@ -164,6 +165,7 @@ object CodexCatalogRpc {
         var provider: String? = null
         var profile: String? = null
         var configError: String? = null
+        var configuredModel: String? = null
         val pages = ArrayList<JsonArray>()
         var pageId = ID_FIRST_PAGE
         fun requestPage(cursor: String?) {
@@ -207,6 +209,7 @@ object CodexCatalogRpc {
                         else -> {
                             provider = config["model_provider"].text()
                             profile = config["profile"].text()
+                            configuredModel = config["model"].text()?.trim()?.takeIf { it.isNotEmpty() }
                         }
                     }
                     requestPage(null)
@@ -221,6 +224,7 @@ object CodexCatalogRpc {
                         return CatalogOutcome.Success(
                             pages, account, accountError, userAgent,
                             requiresOpenaiAuth = requiresOpenaiAuth, provider = provider, profile = profile, configError = configError,
+                            configuredModel = configuredModel,
                         )
                     }
                     if (pages.size >= MAX_PAGES) return CatalogOutcome.Failure("the Codex model list did not end after $MAX_PAGES pages")

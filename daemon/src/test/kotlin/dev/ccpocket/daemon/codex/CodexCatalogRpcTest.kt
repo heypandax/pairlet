@@ -109,6 +109,7 @@ class CodexCatalogRpcTest {
         assertEquals("chatgpt", ok.account?.get("type").toString().trim('"'))
         assertNull(ok.accountError)
         assertEquals(true, ok.requiresOpenaiAuth)
+        assertEquals("gpt-6-astra", ok.configuredModel)
         assertEquals("openai", ok.provider); assertEquals("work", ok.profile); assertNull(ok.configError)
         assertEquals("codex_cli_rs/0.155.1 (test)", ok.userAgent)
         // the request sequence is the documented one, `initialized` rides as a notification, config/read names the cwd

@@ -4,6 +4,9 @@ import dev.ccpocket.daemon.agent.AgentEvent
 import dev.ccpocket.daemon.agent.AgentIo
 import dev.ccpocket.daemon.agent.AgentProcessMode
 import dev.ccpocket.daemon.agent.AgentSpec
+import dev.ccpocket.daemon.feishu.FeishuAgent
+import dev.ccpocket.protocol.AccessTier
+import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.ImageData
 import dev.ccpocket.protocol.PermissionMode
 import kotlinx.coroutines.runBlocking
@@ -64,6 +67,27 @@ class CodexBackendTest {
         assertTrue(w.any { "\"method\":\"initialized\"" in it })
         assertTrue(w.any { "\"method\":\"thread/start\"" in it })
         assertEquals(AgentProcessMode.ONE_SHOT_TURN, b.processMode)
+    }
+
+    @Test
+    fun bridge_context_and_sandbox_reach_codex_on_open_and_resume() = runBlocking {
+        for (resume in listOf(null, "previous-thread")) {
+            val writes = mutableListOf<String>()
+            val backend = CodexBackend(null)
+            val frame = FeishuAgent.CODEX.openSession("/repo", resume, AccessTier.COLLABORATE)
+            assertEquals(AgentKind.CODEX, frame.agent)
+            backend.attach(
+                AgentIo(writeLine = { writes += it }, emit = {}),
+                AgentSpec(Path.of(frame.workdir), resumeId = frame.resumeId, mode = frame.mode, appendSystemPrompt = "群会话背景"),
+            )
+            backend.parse(initResponse(1))
+            val open = Json.parseToJsonElement(writes.last()).jsonObject
+            assertEquals(if (resume == null) "thread/start" else "thread/resume", open["method"]!!.jsonPrimitive.content)
+            val params = open["params"]!!.jsonObject
+            assertEquals("群会话背景", params["developerInstructions"]!!.jsonPrimitive.content)
+            assertEquals("untrusted", params["approvalPolicy"]!!.jsonPrimitive.content)
+            assertEquals("read-only", params["sandbox"]!!.jsonPrimitive.content)
+        }
     }
 
     @Test
@@ -569,6 +593,30 @@ class CodexBackendTest {
     }
 
     @Test
+    fun mcp_tool_consent_is_scoped_to_the_active_turn_and_answers_once() = runBlocking {
+        val writes = mutableListOf<String>()
+        val backend = ready(writes)
+        backend.parse("""{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1"}}}""")
+        val request = """{"id":23,"method":"mcpServer/elicitation/request","params":{"mode":"form","serverName":"posthog","threadId":"thr-1","turnId":"turn-1","message":"Run query?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"query"}}}"""
+        for (allow in listOf(true, false)) {
+            val ask = assertIs<AgentEvent.ControlRequest>(backend.parse(request).single())
+            assertEquals("mcp__posthog__query", ask.toolName)
+            backend.respondPermission(ask.requestId, allow, true, null, null, null)
+            val action = if (allow) "accept" else "decline"
+            assertTrue(""""result":{"action":"$action"}""" in writes.last())
+        }
+        for (invalid in listOf(
+            request.replace("turn-1", "old-turn"), request.replace("thr-1", "other-thread"),
+            request.replace("mcp_tool_call", "browser_auth"), request.replace("\"form\"", "\"url\""),
+            request.replace("\"properties\":{}", "\"properties\":{\"answer\":{\"type\":\"string\"}}"),
+            request.replace("\"tool_name\"", "\"codex_requires_user_input\":true,\"tool_name\""),
+        )) {
+            assertTrue(backend.parse(invalid).isEmpty())
+            assertTrue(""""action":"cancel"""" in writes.last())
+        }
+    }
+
+    @Test
     fun remember_maps_to_accept_for_session() = runBlocking {
         val w = mutableListOf<String>()
         val b = ready(w)
@@ -706,6 +754,47 @@ class CodexBackendTest {
     }
 
     @Test
+    fun fast_off_clears_the_cli_override_on_every_open_path_and_turn() = runBlocking {
+        for (operation in listOf("start", "resume", "fork")) {
+            val writes = mutableListOf<String>()
+            val backend = CodexBackend(null)
+            backend.attach(
+                AgentIo({ writes += it }, {}),
+                AgentSpec(
+                    Path.of("/repo"), resumeId = "previous".takeUnless { operation == "start" },
+                    forkSession = operation == "fork", serviceTier = "default",
+                ),
+            )
+            backend.parse(initResponse(1))
+            val open = writes.last { "thread/$operation" in it }
+            assertTrue("\"serviceTier\":null" in open, open)
+            backend.parse(threadStartResponse(2, "thread"))
+            backend.sendPrompt("go", emptyList())
+            val turn = writes.last { "turn/start" in it }
+            assertTrue("\"serviceTier\":null" in turn, turn)
+        }
+    }
+
+    @Test
+    fun fast_switch_after_open_only_changes_the_next_turn_and_leaves_effort_alone() = runBlocking {
+        for (tier in listOf(null, "priority", "default")) {
+            val writes = mutableListOf<String>()
+            val backend = ready(writes)
+            assertFalse("serviceTier" in writes.last())
+            backend.applyEffort("high")
+            assertFalse(backend.applyServiceTier(tier))
+            backend.sendPrompt("next", emptyList())
+            val turn = writes.last { "turn/start" in it }
+            assertTrue("\"effort\":\"high\"" in turn, turn)
+            when (tier) {
+                null -> assertFalse("serviceTier" in turn, turn)
+                "priority" -> assertTrue("\"serviceTier\":\"priority\"" in turn, turn)
+                else -> assertTrue("\"serviceTier\":null" in turn, turn)
+            }
+        }
+    }
+
+    @Test
     fun dynamic_ultra_and_priority_are_sent_only_when_the_model_advertises_them() = runBlocking {
         val dir = Files.createTempDirectory("codex-capabilities-test")
         val cache = dir.resolve("models_cache.json")
@@ -750,6 +839,8 @@ class CodexBackendTest {
         assertTrue("\"effort\":\"ultra\"" in turn, turn)
         assertTrue("\"serviceTier\":\"priority\"" in turn, turn)
 
+        assertEquals("default", supported.normalizeServiceTier("gpt-5.6-sol", "default"))
+        assertEquals(null, supported.normalizeServiceTier("gpt-5.6-sol", "not-advertised"))
         val rejectedWrites = mutableListOf<String>()
         val rejected = CodexBackend(null, modelService)
         rejected.attach(

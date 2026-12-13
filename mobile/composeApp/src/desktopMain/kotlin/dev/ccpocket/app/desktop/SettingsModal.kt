@@ -83,6 +83,9 @@ import androidx.compose.ui.unit.sp
 import dev.ccpocket.app.theme.ThemeMode
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.ui.CLAUDE_MODEL_OPTIONS
+import dev.ccpocket.app.ui.fastModeChoices
+import dev.ccpocket.app.ui.fastModeDetail
+import dev.ccpocket.app.ui.fastModeLabel
 import dev.ccpocket.app.ui.CODEX_MODEL_OPTIONS
 import dev.ccpocket.app.ui.CodexCatalogRefreshButton
 import dev.ccpocket.app.ui.CodexCatalogStatus
@@ -398,18 +401,16 @@ private fun GeneralPane(model: DesktopModel) {
             }
         }
         // the daemon's per-model service tiers alone decide (an older daemon sends none → hidden)
-        if (dev.ccpocket.app.data.advertisesFastTier(model.serviceTierOptionsFor(defaultAgent, defaultModel))) {
-            Group(stringResource(Res.string.fast_mode), stringResource(Res.string.fast_mode_detail)) {
-                PrefRow(
-                    stringResource(Res.string.value_off),
-                    stringResource(Res.string.settings_option_cli_default),
-                    selected = model.defaultServiceTier == null,
-                ) { model.defaultServiceTier = null }
-                PrefRow(
-                    stringResource(Res.string.value_on),
-                    "serviceTier = priority",
-                    selected = model.defaultServiceTier == "priority",
-                ) { model.defaultServiceTier = "priority" }
+        val fastChoices = fastModeChoices(model.serviceTierOptionsFor(defaultAgent, defaultModel))
+        if (fastChoices.isNotEmpty()) {
+            Group(stringResource(Res.string.fast_mode), fastModeDetail(fastChoices)) {
+                fastChoices.forEach { tier ->
+                    PrefRow(
+                        fastModeLabel(tier),
+                        tier?.let { "serviceTier = $it" }.orEmpty(),
+                        selected = model.defaultServiceTier == tier,
+                    ) { model.defaultServiceTier = tier }
+                }
             }
         }
         Group(stringResource(Res.string.settings_default_mode), stringResource(Res.string.settings_default_mode_sub)) {

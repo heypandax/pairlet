@@ -77,6 +77,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.ccpocket.app.data.PocketRepository
+import dev.ccpocket.app.data.FAST_SERVICE_TIER
+import dev.ccpocket.app.data.advertisesFastTier
+import dev.ccpocket.protocol.ModelServiceTier
+import dev.ccpocket.protocol.STANDARD_SERVICE_TIER
 import dev.ccpocket.app.epochMillis
 import dev.ccpocket.app.resources.*
 import dev.ccpocket.app.ui.session.messageRes
@@ -447,9 +451,9 @@ fun SessionInfoSheet(repo: PocketRepository, onDismiss: () -> Unit) {
                     Hairline()
                     AboutRow(stringResource(Res.string.label_agent_preset), agentPresetLabel(repo, preset))
                 }
-                if (repo.serviceTier.value == "priority") {
+                if (repo.serviceTier.value != null || advertisesFastTier(repo.serviceTierOptions())) {
                     Hairline()
-                    AboutRow(stringResource(Res.string.fast_mode), stringResource(Res.string.value_on))
+                    AboutRow(stringResource(Res.string.fast_mode), fastModeLabel(repo.serviceTier.value))
                 }
                 Hairline()
                 AboutRow(stringResource(Res.string.label_mode), modeLabel)
@@ -583,7 +587,27 @@ private fun Hairline() = Box(Modifier.fillMaxWidth().height(1.dp).background(Tok
 // ════════════════════════════════════════════════════════════════════
 //  Quick actions: switch model / effort, compact, clear, simplify
 // ════════════════════════════════════════════════════════════════════
-private enum class QaSub { MAIN, MODEL, EFFORT, THINKING }
+private enum class QaSub { MAIN, MODEL, EFFORT, THINKING, FAST }
+
+// Older daemons can request Fast or inherit the CLI, but cannot force standard speed.
+internal fun fastModeChoices(tiers: List<ModelServiceTier>): List<String?> = buildList {
+    if (!advertisesFastTier(tiers)) return@buildList
+    add(null)
+    add(FAST_SERVICE_TIER)
+    if (tiers.any { it.id == STANDARD_SERVICE_TIER }) add(STANDARD_SERVICE_TIER)
+}
+
+@Composable
+internal fun fastModeDetail(choices: List<String?>): String =
+    stringResource(if (STANDARD_SERVICE_TIER in choices) Res.string.fast_mode_detail else Res.string.fast_mode_legacy)
+
+@Composable
+internal fun fastModeLabel(tier: String?): String = when (tier) {
+    null -> stringResource(Res.string.settings_option_cli_default)
+    FAST_SERVICE_TIER -> stringResource(Res.string.value_on)
+    STANDARD_SERVICE_TIER -> stringResource(Res.string.value_off)
+    else -> tier
+}
 
 @Composable
 fun QuickActionsSheet(
@@ -600,6 +624,10 @@ fun QuickActionsSheet(
     // 「文件」行的尾注要说得出「N 处改动」，就得先有 N：桌面端由 ChangesPill 常驻刷新，手机上这里
     // 是唯一入口，所以打开 ⋯ 顺手拉一次（无 workdir / 无 sessionId 时 fetchChangedFiles 自己会 no-op）
     LaunchedEffect(Unit) { repo.fetchChangedFiles() }
+    LaunchedEffect(repo.sessionAgent.value, repo.workdir.value) {
+        // A dismissed new-session picker can leave the catalog scoped to a different project.
+        if (repo.sessionAgent.value == AgentKind.CODEX) repo.fetchModels(AgentKind.CODEX)
+    }
     PocketSheet(onDismiss) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp, top = 4.dp)) {
             when (sub) {
@@ -644,11 +672,11 @@ fun QuickActionsSheet(
                                         chevron = true,
                                     ) { sub = QaSub.THINKING }
                                 }
-                                if (repo.serviceTierOptions().any { it.id == "priority" }) {
+                                if (advertisesFastTier(repo.serviceTierOptions())) {
                                     ActionRow(
                                         stringResource(Res.string.fast_mode),
-                                        value = stringResource(if (repo.serviceTier.value == "priority") Res.string.value_on else Res.string.value_off),
-                                    ) { repo.switchServiceTier(if (repo.serviceTier.value == "priority") null else "priority") }
+                                        value = fastModeLabel(repo.serviceTier.value), chevron = true,
+                                    ) { sub = QaSub.FAST }
                                 }
                                 // the permission-mode switch lives here now (was a persistent header badge — one
                                 // more thing crowding the top bar for a setting touched a few times per session)
@@ -698,6 +726,23 @@ fun QuickActionsSheet(
                             }
                         }
                     }
+                }
+                QaSub.FAST -> {
+                    val tiers = fastModeChoices(repo.serviceTierOptions())
+                    val labels = tiers.map { fastModeLabel(it) }
+                    OptionPicker(
+                        title = stringResource(Res.string.fast_mode),
+                        options = labels,
+                        selected = fastModeLabel(repo.serviceTier.value),
+                        onBack = { sub = QaSub.MAIN },
+                    ) { pick ->
+                        repo.switchServiceTier(tiers[labels.indexOf(pick)])
+                        onDismiss()
+                    }
+                    Text(
+                        fastModeDetail(tiers), color = Tok.muted,
+                        fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 10.dp),
+                    )
                 }
                 QaSub.MODEL -> ModelPicker(repo, onBack = { sub = QaSub.MAIN }, onDone = onDismiss)
                 QaSub.EFFORT -> OptionPicker(
@@ -886,8 +931,8 @@ private fun OptionPicker(title: String, options: List<String>, selected: String?
                     .clickable { onPick(opt) }.padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(opt, color = if (isSel) Tok.accent else Tok.tx, fontFamily = FontFamily.Monospace, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                if (isSel) Text("✓", color = Tok.accent, fontSize = 14.sp)
+                Text(opt, color = if (isSel) Tok.accent else Tok.tx, fontFamily = FontFamily.Monospace, fontSize = 14.sp, fontWeight = FontWeight.Medium, style = tightCenter(14.sp), modifier = Modifier.weight(1f))
+                if (isSel) Text("✓", color = Tok.accent, fontSize = 14.sp, style = tightCenter(14.sp))
             }
         }
     }

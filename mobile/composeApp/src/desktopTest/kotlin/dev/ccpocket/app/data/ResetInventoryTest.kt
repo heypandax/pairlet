@@ -618,7 +618,7 @@ class ResetInventoryTest {
             sessionAgent                 K K R C K K K K
             effort                       K K R R K K K K
             thinking                     K K R R K K R K
-            serviceTier                  K K K C K K R K
+            serviceTier                  K K K R K K R K  # resume without saved tier follows Codex, not the new-session preference
             sessionAgentPreset           K K K K K K K K
             sessionOrigin                K K K K K K K K
             contextWindow                K K R K K K K K

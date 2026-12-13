@@ -5,8 +5,8 @@ import java.nio.file.Path
 
 /**
  * What to launch: working directory + optional resume/model/effort/mode. The union of every backend's
- * launch knobs; a backend ignores fields that don't apply to it (Codex ignores [forkSession] /
- * [appendSystemPrompt]; it sets model/mode/effort per turn instead of at launch).
+ * launch knobs; a backend ignores fields that do not apply to it. Codex carries [appendSystemPrompt]
+ * as developer instructions when opening the thread.
  */
 data class AgentSpec(
     val workdir: Path,

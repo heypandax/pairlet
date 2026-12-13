@@ -2683,7 +2683,9 @@ class Conversation(
                         interruptRequested = false
                         // Publish the WORKING -> grace/SETTLED hand-off as ONE state replacement before
                         // any suspend below. A concurrent project poll can never observe both flags false.
-                        settleTurnWork(mode == PermissionMode.PLAN && !interrupted)
+                        // Codex PLAN selects its cautious sandbox. turn/completed is a real boundary
+                        // there, so the next bridge request can acquire its own one-turn grant immediately.
+                        settleTurnWork(mode == PermissionMode.PLAN && backend.kind != AgentKind.CODEX && !interrupted)
                         // relaunch continuation grace anchor (issue #122 ⑤): this result may be a phantom
                         // (fable early result/fallback) — for RELAUNCH_GRACE ms after it, sendPrompt must
                         // not treat `!executing` as license to kill this process. NOTE: the ledger is NOT
@@ -4026,7 +4028,7 @@ class Conversation(
             "reasoning effort" to (s.effort ?: "default"),
             "permission mode" to modeLabel(s.mode, s.permissionMode),
             "thinking" to thinkingLabel(s.thinking),
-            "service tier" to (s.serviceTier ?: "default"),
+            "service tier" to (s.serviceTier ?: "CLI default"),
         )
 
         private fun settingChanges(from: LaunchSettings, to: LaunchSettings, modelPicked: Boolean): List<SettingChange> {

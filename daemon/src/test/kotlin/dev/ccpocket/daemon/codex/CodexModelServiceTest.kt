@@ -230,6 +230,20 @@ class CodexModelServiceTest {
     // ── the dynamic (RPC) source ─────────────────────────────────────────────────────────────────────
 
     @Test
+    fun fast_picker_uses_the_configured_model_only_when_it_matches_a_catalog_row() = runBlocking {
+        val rows = page(rpcModel("gpt-first", isDefault = true), rpcModel("gpt-project"))
+        suspend fun fetch(model: String?, error: String? = null) = emits(service(env()) {
+            success(rows).copy(configuredModel = model, configError = error)
+        }).last()
+        val project = fetch("gpt-project")
+        assertTrue(project.supportsStandardSpeed)
+        assertEquals("gpt-project", project.configuredModel)
+        assertNull(fetch("unlisted").configuredModel)
+        assertNull(fetch(null, "unreadable").configuredModel)
+        assertEquals("gpt-first", fetch(null).configuredModel)
+    }
+
+    @Test
     fun a_cold_fetch_answers_from_the_file_at_once_then_replaces_it_with_the_dynamic_catalog() = runBlocking {
         val e = env()
         val svc = service(e) {
@@ -700,6 +714,44 @@ class CodexModelServiceTest {
         assertEquals(4, e.transportCalls.get(), "a rebuilt binary at the same path is a new CLI")
         emits(svc, workdir = a.toString())
         assertEquals(4, e.transportCalls.get())
+    }
+
+    @Test
+    fun account_read_refreshing_only_fetched_at_keeps_fast_and_effort_available() = runBlocking {
+        val e = env()
+        val svc = service(e) {
+            Files.writeString(e.cache, FILE_CATALOG.replace("03:12:54", "03:12:55"))
+            touch(e.cache)
+            success(page(rpcModel("gpt-6.3-astra")))
+        }
+        val wd = e.dir.toString()
+        val result = emits(svc, workdir = wd).last()
+        assertEquals(MODEL_CATALOG_SOURCE_DYNAMIC, result.catalog?.source)
+        assertNull(result.error)
+        assertTrue(result.supportsStandardSpeed)
+        val caps = assertNotNull(svc.capabilitiesFor("gpt-6.3-astra", wd))
+        assertEquals("priority", caps.serviceTiers.single().id)
+        assertTrue(caps.reasoningEfforts.isNotEmpty())
+        assertEquals(1, emits(svc, workdir = wd).size)
+        assertEquals(1, e.transportCalls.get())
+    }
+
+    @Test
+    fun cache_identity_or_model_changes_alone_still_invalidate_an_in_flight_read() = runBlocking {
+        for (replacement in listOf(
+            FILE_CATALOG.replace("0123456789abcdef", "fedcba9876543210"),
+            FILE_CATALOG.replace("Lower latency", "Higher speed"),
+        )) {
+            val e = env()
+            val svc = service(e) {
+                Files.writeString(e.cache, replacement)
+                touch(e.cache)
+                success(page(rpcModel("mid-read")))
+            }
+            val result = emits(svc).last()
+            assertEquals(MODEL_CATALOG_SOURCE_FILE, result.catalog?.source)
+            assertFalse("mid-read" in result.models)
+        }
     }
 
     @Test

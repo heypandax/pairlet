@@ -766,7 +766,8 @@
          这个开关为它们关掉扩展思考。 -->
     <string name="label_thinking">扩展思考</string>
     <string name="fast_mode">快速模式</string>
-    <string name="fast_mode_detail">Codex priority 服务档位 · 响应更快，但用量更高</string>
+    <string name="fast_mode_legacy">开启后响应更快，用量也更高。CLI 默认可能已开启快速模式。更新电脑上的 Pairlet 服务后可明确关闭。</string>
+    <string name="fast_mode_detail">开启后响应更快，用量也更高。关闭后使用标准速度。选择「CLI 默认」会沿用 Codex 的会话或电脑设置。</string>
     <string name="value_on">开</string>
     <string name="value_off">关</string>
     <string name="label_mode">模式</string>

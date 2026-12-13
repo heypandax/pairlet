@@ -56,8 +56,9 @@ class ConversationContinuationGraceTest {
     private val taskCompleted =
         """{"type":"system","subtype":"task_notification","task_id":"bzt1","tool_use_id":"bg1","status":"completed","output_file":"/tmp/o","summary":"done"}"""
 
-    private class ScriptedBackend(private val script: Path, private val thenExit: Boolean) : AgentBackend {
-        override val kind = AgentKind.CLAUDE
+    private class ScriptedBackend(
+        private val script: Path, private val thenExit: Boolean, override val kind: AgentKind,
+    ) : AgentBackend {
         private var io: AgentIo? = null
         // `read` gates the stream on the prompt: Conversation launches the process BEFORE it arms
         // `executing` (Conversation.sendPrompt), so an ungated `cat` can race its whole script past
@@ -88,6 +89,7 @@ class ConversationContinuationGraceTest {
         mode: PermissionMode,
         graceMs: Long,
         thenExit: Boolean = false,
+        agent: AgentKind = AgentKind.CLAUDE,
         until: (List<Frame>) -> Boolean,
         body: suspend (Conversation) -> Unit,
     ) = runBlocking {
@@ -98,7 +100,7 @@ class ConversationContinuationGraceTest {
         val convo = Conversation(
             convoId = "cGrace", initialWorkdir = Files.createTempDirectory("ccp-grace"), initialMode = mode,
             initialSink = { f -> synchronized(frames) { frames.add(f) } },
-            parentScope = scope, backend = ScriptedBackend(script, thenExit),
+            parentScope = scope, backend = ScriptedBackend(script, thenExit, agent),
             continuationGraceMs = graceMs,
         )
         try {
@@ -125,6 +127,14 @@ class ConversationContinuationGraceTest {
             // the premature result cleared `executing`, no ask/jobs — the grace alone must hold isBusy
             assertFalse(convo.isExecuting(), "result must clear executing")
             assertTrue(convo.isBusy(), "plan-mode turn end must expect the unprompted continuation")
+        }
+    }
+
+    @Test
+    fun cautious_codex_can_accept_the_next_request_as_soon_as_it_answers() {
+        if (isWindows()) return
+        harness(listOf(init, replayGo, result), PermissionMode.PLAN, 60_000, agent = AgentKind.CODEX, until = ::turnDone) { convo ->
+            assertFalse(convo.isBusy(), "Codex's read-only sandbox does not initiate a follow-up turn")
         }
     }
 

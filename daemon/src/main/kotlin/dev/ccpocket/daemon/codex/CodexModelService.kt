@@ -253,15 +253,24 @@ class CodexModelService(
         val started = now()
         val exe = withContext(Dispatchers.IO) { binary() }
         // the fingerprint is sampled BEFORE and AFTER the read: an answer whose environment moved underneath
-        // it (account switched, config edited, CLI upgraded, cache rewritten) belongs to neither side and is
+        // it (account switched, config edited, CLI upgraded, catalog changed) belongs to neither side and is
         // discarded — it must not be published as the new context's catalog and reused for six hours
         val before = fingerprint(slot, exe?.toString())
+        // Codex 0.177.1 refreshes fetched_at during account/read, even on a cache hit. Compare the
+        // entire remaining document, including identity, etag, version, hidden rows and unknown fields.
+        val priorContent = if (exe != null && before.cacheStamp != null) withContext(Dispatchers.IO) {
+            runCatching { readCacheRoot()?.minus("fetched_at") }.getOrNull()
+        } else null
         val read = if (exe == null) CatalogOutcome.Failure("the Codex CLI is not installed on this machine")
         else runCatching { transport(exe, slot.workdir) }.getOrElse { CatalogOutcome.Failure("the Codex catalog read failed (${it::class.simpleName})") }
         val file = withContext(Dispatchers.IO) { runCatching { readFile() } }
         val after = fingerprint(slot, exe?.toString())
         val context = LocalContext(after, file.getOrNull()?.identity)
-        val moved = before != after
+        val moved = before != after && (
+            before.copy(cacheStamp = after.cacheStamp) != after ||
+                priorContent == null || context.fileIdentity.isNullOrBlank() ||
+                priorContent != file.getOrNull()?.content
+            )
         val outcome = if (moved && read is CatalogOutcome.Success) {
             CatalogOutcome.Failure("the Codex environment changed while the catalog was being read; it will be read again")
         } else read
@@ -356,7 +365,12 @@ class CodexModelService(
             out.requiresOpenaiAuth == false -> MODEL_CATALOG_SOURCE_DYNAMIC_UNCONFIRMED to hash("no-auth", cli, cfg, out.provider, out.profile)
             else -> MODEL_CATALOG_SOURCE_CLI_BUILTIN to hash("none", cli, cfg, out.provider, out.profile)
         }
+        // Use only a matching catalog id. The configured model can differ from model/list's isDefault.
+        val configured = if (out.configError == null) {
+            out.configuredModel ?: rows.singleOrNull { it.capabilities.isDefault }?.id
+        } else null
         return assemble(rows, ModelCatalogMeta(source = source, scope = scopeMark, cliVersion = cliVersion), error = null)
+            .copy(configuredModel = rows.firstOrNull { it.id == configured }?.id, supportsStandardSpeed = true)
     }
 
     private fun fromFile(file: FileCatalog, error: String?): ModelsList = assemble(
@@ -407,14 +421,22 @@ class CodexModelService(
 
     // ── the local files ──────────────────────────────────────────────────────────────────────────────
 
-    private class FileCatalog(val rows: List<CatalogModel>, val fetchedAt: Long?, val identity: String?, val clientVersion: String?)
+    private class FileCatalog(
+        val rows: List<CatalogModel>, val fetchedAt: Long?, val identity: String?, val clientVersion: String?,
+        val content: Map<String, JsonElement>,
+    )
+
+    private fun readCacheRoot(): JsonObject? {
+        val file = cachePath.toFile()
+        if (!file.isFile) return null
+        return json.parseToJsonElement(file.readText()) as? JsonObject
+            ?: throw IllegalStateException("models_cache.json root is not an object")
+    }
 
     /** Null when the file is absent; throws when it is unreadable or not a catalog (no object root, no `models`
      *  array). A present `"models": []` is a GENUINELY empty catalog, which is a result, not a failure. */
     private fun readFile(): FileCatalog? {
-        val file = cachePath.toFile()
-        if (!file.isFile) return null
-        val root = json.parseToJsonElement(file.readText()) as? JsonObject ?: throw IllegalStateException("models_cache.json root is not an object")
+        val root = readCacheRoot() ?: return null
         val models = root["models"] as? JsonArray ?: throw IllegalStateException("models_cache.json has no models array")
         val rows = models.asSequence()
             .mapNotNull { parseFileModel(it) }
@@ -428,6 +450,7 @@ class CodexModelService(
             fetchedAt = root["fetched_at"].text()?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() },
             identity = root["identity"].text(),
             clientVersion = root["client_version"].text(),
+            content = root - "fetched_at",
         )
     }
 
@@ -597,7 +620,7 @@ class CodexModelService(
                     c.defaultServiceTier.orEmpty(), c.upgradeTo.orEmpty(),
                 ).joinToString("|")
             }
-            return sha16("v1\n" + list.models.joinToString(",") + "\n" + rows)
+            return sha16("v2\n" + list.configuredModel.orEmpty() + "\n" + list.models.joinToString(",") + "\n" + rows)
         }
 
         /** A non-reversible scope marker: the hash of the facts, never the facts. */

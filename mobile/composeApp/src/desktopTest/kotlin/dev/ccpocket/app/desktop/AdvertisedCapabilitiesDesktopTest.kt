@@ -1,5 +1,15 @@
 package dev.ccpocket.app.desktop
 
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import dev.ccpocket.app.resources.Res
+import dev.ccpocket.app.resources.fast_mode
+import dev.ccpocket.app.resources.value_off
+import dev.ccpocket.app.str
+import dev.ccpocket.app.theme.PocketTheme
+import dev.ccpocket.protocol.SessionLive
 import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.app.data.currentDaemonModels
 import dev.ccpocket.app.data.oldDaemonModels
@@ -52,6 +62,23 @@ class AdvertisedCapabilitiesDesktopTest {
                         "$agent / $label: only Claude on an advertising daemon offers Auto",
                     )
                 }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun desktopFastPickerWritesStandardSpeedThroughTheLiveModel() {
+        withModel(::currentDaemonModels) { model, repo ->
+            val catalog = currentDaemonModels(AgentKind.CODEX)
+            repo.receiveForTest(SessionLive("convo", "/project", agent = AgentKind.CODEX, model = catalog.models.first(), serviceTier = "priority"))
+            repo.receiveForTest(catalog.copy(supportsStandardSpeed = true))
+            runDesktopComposeUiTest(420, 800) {
+                setContent { PocketTheme { QuickActionsPopover(model) {} } }
+                onNodeWithText(str(Res.string.fast_mode)).performClick()
+                onNodeWithText(str(Res.string.value_off)).performClick()
+                waitForIdle()
+                assertEquals("default", model.chatServiceTier)
             }
         }
     }

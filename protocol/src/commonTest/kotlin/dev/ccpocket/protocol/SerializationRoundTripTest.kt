@@ -76,7 +76,40 @@ private data class OldToolEvent(
     val output: String? = null,
 )
 
+@Serializable
+private data class OldDirectories(val entries: List<DirectoryEntry>, val root: String? = null)
+
+@Serializable
+private data class OldListDirectories(val root: String? = null)
+
 class SerializationRoundTripTest {
+    @Test fun homeHistoryIsOptInAndDirectoryFramesRemainReadableByOldPeers() {
+        assertFalse(PocketJson.decodeFromString<ClientCaps>("{}").supportsSessionProgress)
+        val legacy = PocketJson.decodeFromString<Directories>("""{"entries":[], "root":"/repo"}""")
+        assertFalse(legacy.homeHistoryAvailable)
+        assertTrue(legacy.updates.isEmpty())
+        assertTrue(PocketJson.decodeFromString<ListDirectories>("{}").follow.isEmpty())
+
+        val thread = HomeThread("/repo", AgentKind.CODEX, "session")
+        val progress = SessionProgress("done", 12, completed = true, userAt = 10)
+        val listing = legacy.copy(updates = listOf(HomeUpdate(thread, progress)), homeHistoryAvailable = true)
+        val request = ListDirectories("/repo", follow = listOf(thread))
+        assertEquals(OldDirectories(emptyList(), "/repo"),
+            PocketJson.decodeFromString<OldDirectories>(PocketJson.encodeToString(listing)))
+        assertEquals(OldListDirectories("/repo"),
+            PocketJson.decodeFromString<OldListDirectories>(PocketJson.encodeToString(request)))
+
+        val query = ListHomeHistory("q", known = listOf(thread))
+        val page = HomeHistoryPage("q", listOf(HomeHistoryRow(thread, "title", progress)), nextCursor = "next")
+        for ((wireName, body) in listOf("pocket/home.list" to query, "pocket/home.page" to page)) {
+            val frame = Envelope(id = "history", ts = 13, body = body)
+            val wire = PocketJson.encodeToString(frame)
+            assertTrue("\"t\":\"$wireName\"" in wire, wire)
+            assertEquals(frame, PocketJson.decodeFromString<Envelope>(wire))
+        }
+    }
+
+
     @Test fun compactMetadataPreservesEnvelopesAndUnknownNestedFields() {
         val oldBody = """{"t":"pocket/session.live","convoId":"c","workdir":"/w"}"""
         val oldEnvelope = """{"id":"fixture","ts":0,"body":$oldBody}"""
@@ -199,6 +232,8 @@ class SerializationRoundTripTest {
             PocketJson.decodeFromString<SwitchServiceTier>("""{"convoId":"c1"}"""),
         )
         assertFalse("serviceTier" in PocketJson.encodeToString(SwitchServiceTier("c1")))
+        val off = SwitchServiceTier("c1", STANDARD_SERVICE_TIER)
+        assertEquals(off, PocketJson.decodeFromString<SwitchServiceTier>(PocketJson.encodeToString(off)))
     }
 
     @Test
@@ -207,6 +242,8 @@ class SerializationRoundTripTest {
         val models = ModelsList(
             agent = AgentKind.CODEX,
             models = listOf("gpt-5.6-sol"),
+            configuredModel = "gpt-5.6-sol",
+            supportsStandardSpeed = true,
             supportedEfforts = listOf("low", "medium", "high", "xhigh", "max", "ultra"),
             permissionModes = listOf(CLAUDE_PERMISSION_MODE_AUTO),
             modelCapabilities = listOf(

@@ -12,6 +12,7 @@ import dev.ccpocket.protocol.HistoryMessage
 import dev.ccpocket.protocol.ImageData
 import dev.ccpocket.protocol.PermissionMode
 import dev.ccpocket.protocol.SessionSummary
+import dev.ccpocket.protocol.STANDARD_SERVICE_TIER
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,9 +22,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -64,6 +67,7 @@ class CodexBackend(
     @Volatile private var resolvedExe: Path? = null // codex binary, resolved lazily on first launch
     @Volatile private var workdir: String = ""
     @Volatile private var resumeId: String? = null
+    @Volatile private var developerInstructions: String? = null
     @Volatile private var forkSession: Boolean = false
     @Volatile private var takeOver: Boolean = false
     @Volatile private var mode: PermissionMode = PermissionMode.DEFAULT
@@ -116,7 +120,8 @@ class CodexBackend(
     private val deltaSeen = ConcurrentHashMap.newKeySet<String>() // agentMessage itemIds that streamed deltas → don't re-emit final
     private val fileChangePaths = ConcurrentHashMap<String, String>() // fileChange itemId → first changed path (for the approval preview)
     private val fileChangeDiffs = ConcurrentHashMap<String, String>() // fileChange itemId → unified diff (for the approval diff view)
-    private val pendingApprovals = ConcurrentHashMap<String, JsonElement>() // askId → original JSON-RPC id (preserve type for the response)
+    private data class PendingApproval(val id: JsonElement, val mcpTool: Boolean = false)
+    private val pendingApprovals = ConcurrentHashMap<String, PendingApproval>() // askId → original JSON-RPC id (preserve type for the response)
 
     private data class Prompt(val text: String, val images: List<ImageData>)
     private data class Usage(val input: Long = 0, val output: Long = 0, val cached: Long = 0)
@@ -144,6 +149,7 @@ class CodexBackend(
         this.io = io
         this.workdir = spec.workdir.toString()
         this.resumeId = spec.resumeId
+        this.developerInstructions = spec.appendSystemPrompt
         this.forkSession = spec.forkSession
         this.takeOver = spec.takeOver
         this.mode = spec.mode
@@ -347,30 +353,28 @@ class CodexBackend(
         return emptyList()
     }
 
+    // Codex distinguishes an omitted property (inherit) from an explicit null (clear priority).
+    // Keep that distinction on thread/start, resume, fork and every subsequent turn/start.
+    private fun JsonObjectBuilder.putServiceTier() {
+        val tier = serviceTier ?: return
+        put("serviceTier", if (tier == STANDARD_SERVICE_TIER) JsonNull else JsonPrimitive(tier))
+    }
+
     private suspend fun openThread() {
         val rid = resumeId
         val operation = if (rid == null) "start" else if (forkSession) "fork" else "resume"
         threadOpenOperation = operation
-        if (rid != null) {
-            rpcRequest("thread/$operation", register = { threadOpenId = it }, params = buildJsonObject {
-                put("threadId", rid)
-                // thread/fork and thread/resume accept the same relevant overrides in the v2 app-server
-                // protocol (probe-codex-wire.py proves fork on 0.145.0 already — mints a new thread id with
-                // forkedFromId). Native fork is the Codex mirror of Claude --fork-session: a phone take-over
-                // never creates a second writer on the desktop's live rollout. Older servers that lack the
-                // method answer a correlated error response, surfaced by handleErrorResponse.
-                codexModel()?.let { put("model", it) }
-                serviceTier?.let { put("serviceTier", it) }
-            })
-        } else {
-            rpcRequest("thread/start", register = { threadOpenId = it }, params = buildJsonObject {
-                put("cwd", workdir)
+        rpcRequest("thread/$operation", register = { threadOpenId = it }, params = buildJsonObject {
+            if (rid != null) put("threadId", rid) else put("cwd", workdir)
+            // Restore the bridge's context and sandbox on a cold resume as well as on first open.
+            developerInstructions?.let { put("developerInstructions", it) }
+            if (rid == null || developerInstructions != null) {
                 put("approvalPolicy", approvalPolicy())
-                put("sandbox", sandbox().flat) // thread/start takes the flat SandboxMode string
-                codexModel()?.let { put("model", it) }
-                serviceTier?.let { put("serviceTier", it) }
-            })
-        }
+                put("sandbox", sandbox().flat)
+            }
+            codexModel()?.let { put("model", it) }
+            putServiceTier()
+        })
     }
 
     private suspend fun onThreadReady(result: JsonObject?): List<AgentEvent> {
@@ -690,7 +694,7 @@ class CodexBackend(
         val askId = (idEl as? JsonPrimitive)?.contentOrNull ?: idEl.toString()
         return when (method) {
             "item/commandExecution/requestApproval" -> {
-                pendingApprovals[askId] = idEl
+                pendingApprovals[askId] = PendingApproval(idEl)
                 val input = buildJsonObject {
                     params?.str("command")?.let { put("command", it) }
                     params?.str("cwd")?.let { put("cwd", it) }
@@ -698,7 +702,7 @@ class CodexBackend(
                 listOf(AgentEvent.ControlRequest(askId, "Bash", input)) // "Bash" → ToolMetadata danger regex + "Run command" title
             }
             "item/fileChange/requestApproval" -> {
-                pendingApprovals[askId] = idEl
+                pendingApprovals[askId] = PendingApproval(idEl)
                 val itemId = params?.str("itemId")
                 val path = itemId?.let { fileChangePaths[it] }
                 val diff = itemId?.let { fileChangeDiffs[it] }
@@ -714,6 +718,35 @@ class CodexBackend(
                 }
                 listOf(AgentEvent.ControlRequest(askId, "Edit", input, diff = diff)) // diff is typed, not smuggled in input
 
+            }
+            "mcpServer/elicitation/request" -> {
+                val meta = params?.obj("_meta")
+                val schema = params?.obj("requestedSchema")
+                val server = params?.str("serverName")
+                val tool = meta?.str("tool_name")
+                // Only Codex's empty, turn-bound tool approval has a yes/no answer.
+                // URL consent, data-entry forms and independent requests need a different UI.
+                val toolApproval = params?.str("mode") == "form" &&
+                    meta?.str("codex_approval_kind") == "mcp_tool_call" &&
+                    listOf("codex_requires_user_input", "codex_sensitive_action", "codex_strict_auto_review").none {
+                        meta[it] != null && meta[it] != JsonPrimitive(false)
+                    } &&
+                    schema?.str("type") == "object" && schema.obj("properties")?.isEmpty() == true &&
+                    (schema["required"] == null || schema["required"] == JsonArray(emptyList())) &&
+                    !server.isNullOrBlank() && !tool.isNullOrBlank() &&
+                    threadId != null && params.str("threadId") == threadId &&
+                    currentTurnId != null && params.str("turnId") == currentTurnId
+                if (toolApproval) {
+                    pendingApprovals[askId] = PendingApproval(idEl, mcpTool = true)
+                    val input = buildJsonObject {
+                        params.str("message")?.let { put("description", it) }
+                        meta["tool_params"]?.let { put("arguments", it) }
+                    }
+                    listOf(AgentEvent.ControlRequest(askId, "mcp__${server}__${tool}", input))
+                } else {
+                    rpcRespondResult(idEl, buildJsonObject { put("action", "cancel") })
+                    emptyList()
+                }
             }
             else -> {
                 // permissions/tool-input/elicitation + deprecated v1 approvals: not supported under our config.
@@ -830,7 +863,7 @@ class CodexBackend(
             putJsonObject("sandboxPolicy") { put("type", sandbox().tag) } // turn/start takes the object form
             codexModel()?.let { put("model", it) }
             effort?.let { put("effort", it) }
-            serviceTier?.let { put("serviceTier", it) }
+            putServiceTier()
         })
     }
 
@@ -943,9 +976,13 @@ class CodexBackend(
         updatedInput: String?,
         denyMessage: String?,
     ) {
-        val idEl = pendingApprovals.remove(askId) ?: return
+        val approval = pendingApprovals.remove(askId) ?: return
+        if (approval.mcpTool) {
+            rpcRespondResult(approval.id, buildJsonObject { put("action", if (allow) "accept" else "decline") })
+            return
+        }
         val decision = if (allow) (if (remember) "acceptForSession" else "accept") else "decline"
-        rpcRespondResult(idEl, buildJsonObject { put("decision", decision) })
+        rpcRespondResult(approval.id, buildJsonObject { put("decision", decision) })
     }
 
     // codex applies mode/model/effort per turn → no relaunch; just stash for the next turn/start
@@ -979,6 +1016,7 @@ class CodexBackend(
     }
 
     override fun normalizeServiceTier(model: String?, serviceTier: String?): String? {
+        if (serviceTier == STANDARD_SERVICE_TIER) return serviceTier // base speed is not an additional tier
         val caps = capabilities(model) ?: return serviceTier
         return serviceTier?.takeIf { wanted -> caps.serviceTiers.any { it.id == wanted } }
     }
