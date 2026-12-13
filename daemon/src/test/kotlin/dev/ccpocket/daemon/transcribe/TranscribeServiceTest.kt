@@ -34,6 +34,7 @@ class TranscribeServiceTest {
     private val scope = CoroutineScope(SupervisorJob())
     private var now = 1_000L
     private val calls = AtomicInteger()
+    private val firstCallStarted = CompletableDeferred<Unit>()
     private var gate = CompletableDeferred<Unit>()
     private var outcome: (CaptureBuffer.Result.Complete) -> Transcript = { Transcript("", it.captureId, text = "hello there") }
 
@@ -41,6 +42,7 @@ class TranscribeServiceTest {
         scope,
         { convoId, c, _ ->
             calls.incrementAndGet()
+            firstCallStarted.complete(Unit)
             gate.await()
             outcome(c).copy(convoId = convoId, captureId = c.captureId)
         },
@@ -116,6 +118,8 @@ class TranscribeServiceTest {
     fun differentAudioSupersedesTheRunningOneWhichIsAnsweredWithAFailure() = runBlocking {
         outcome = { Transcript("", it.captureId, text = "text of ${it.captureId}") }
         capture("c-1", "cap-a", seed = 3)
+        // A dispatched coroutine can be cancelled before it ever enters the fake transcriber.
+        withTimeout(5_000) { firstCallStarted.await() }
         capture("c-1", "cap-b", seed = 5) // a different recording
 
         val superseded = reply()
