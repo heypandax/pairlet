@@ -46,7 +46,7 @@ import dev.ccpocket.app.present
 import dev.ccpocket.app.resources.Res
 import dev.ccpocket.app.resources.dir_projects
 import dev.ccpocket.app.resources.new_session_cta
-import dev.ccpocket.app.resources.proj_search
+import dev.ccpocket.app.resources.home_search
 import dev.ccpocket.app.resources.question_answer
 import dev.ccpocket.app.resources.question_freeform_back
 import dev.ccpocket.app.resources.question_freeform_link
@@ -227,7 +227,7 @@ class WideLayoutContinuityTest {
         advanceFrameAndWait()
         composer().performTextInput(DRAFT)
         composer().assertIsFocused()
-        onNode(hasContentDescription(str(Res.string.proj_search))).performClick()
+        onNode(hasContentDescription(str(Res.string.home_search))).performClick()
         advanceFrameAndWait()
         onNodeWithTag(PROJECTS_SEARCH_TAG).assertIsFocused()
         composer().assertIsNotFocused()
@@ -379,7 +379,7 @@ class WideLayoutContinuityTest {
     @Test
     fun crossingTheLineKeepsTheProjectsListAsItWas() = scene("list", seed = { seedProjects() }) { s ->
         assertTrue(listPaneShowing() && placeholderShowing(), "sanity: Projects beside the empty chat pane")
-        onNode(hasContentDescription(str(Res.string.proj_search))).performClick()
+        onNode(hasContentDescription(str(Res.string.home_search))).performClick()
         advanceFrameAndWait()
         onNodeWithTag(PROJECTS_SEARCH_TAG).performTextInput(QUERY)
         advanceFrameAndWait()

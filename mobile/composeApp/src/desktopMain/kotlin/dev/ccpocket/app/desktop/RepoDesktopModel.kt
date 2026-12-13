@@ -586,7 +586,7 @@ class RepoDesktopModel(
     private fun daemonLiveSessions(): Map<String, ActiveSession>? {
         val dirs = repo.directories
         if (dirs.isEmpty()) return null
-        val live = dirs.flatMap { it.activeSessions }.associateBy { it.sessionId }
+        val live = dirs.flatMap { it.activeSessions }.associateBy { dev.ccpocket.app.data.managedRowKeyOf(it.agent, it.sessionId) }
         if (live.isEmpty() && dirs.any { it.open || it.activeSessionId != null }) return null
         return live
     }
@@ -598,9 +598,15 @@ class RepoDesktopModel(
      *  empty map) whenever the daemon can't answer. Idempotent, so a row may pass through twice (the RECENT
      *  groups re-apply it over rows this list already corrected). */
     private fun DkSession.runningFromDaemon(live: Map<String, ActiveSession>, openId: String?, streaming: Boolean): DkSession {
-        val s = live[sessionId]
-        val fresh = if (sessionId == openId) streaming || s?.busy == true else s != null && (s.executing || s.busy)
-        return if (fresh == running) this else copy(running = fresh)
+        val s = live[rowKey]
+        val fresh = s?.busy == true || s?.childActive == true || if (sessionId == openId) streaming else s?.executing == true
+        val latest = listOfNotNull(s?.progress, progress).maxByOrNull { it.at }
+        return copy(
+            running = fresh, progress = latest, childActive = s?.childActive == true,
+            possibleQuestion = !fresh && s != null && s.progress == latest && repo.possibleQuestion(s),
+            processCount = s?.processCount ?: 1,
+            unseen = sessionId in repo.unseenSessions.value && sessionId != openId,
+        )
     }
 
     // derived so the many per-row readers (pin rows, RECENT rows, runningVisible) share one mapping
@@ -622,7 +628,7 @@ class RepoDesktopModel(
                 // that can't (see [daemonLiveSessions]).
                 running = if (it.sessionId == openId) repo.streaming.value || it.busy else it.live || it.busy,
                 pending = waitingBySession[it.sessionId] ?: if (focusedWaiting && it.sessionId == openId) 1 else 0,
-                model = it.model,
+                model = it.model, progress = it.progress, unseen = it.sessionId in repo.unseenSessions.value,
                 group = it.group, // custom session-group membership (issue #119)
                 forkedFrom = it.forkedFrom, rewindOf = it.rewindOf, // #282 lineage
                 // #360 markers, keyed by agent + id: the same native id under two agents is two different sessions
@@ -649,6 +655,27 @@ class RepoDesktopModel(
         rows.map { it.runningFromDaemon(live, openId, repo.streaming.value) }
     }
     override val sessions: List<DkSession> get() = sessionsDerived.value
+
+    // A terminal session can be live before its project has ever been visited. Keep these shortcuts
+    // separate from RECENT: a directory snapshot must never change managed membership or group order.
+    override fun runningSessionsIn(m: DkMachine, p: DkProject): List<DkSession> {
+        if (!m.active) return emptyList()
+        val known = super.runningSessionsIn(m, p)
+        val directory = repo.directories.firstOrNull { sameDirPath(it.path, p.path) } ?: return known
+        val active = directory.activeSessions.mapNotNull { s ->
+            val pending = repo.pendingApprovals.values.count { it.sessionId == s.sessionId }
+            if (s.progress == null && pending == 0) return@mapNotNull null
+            val row = DkSession(
+                s.sessionId, directory.path, s.title?.takeIf { it.isNotBlank() } ?: p.name, s.agent,
+                running = s.executing || s.busy || s.childActive,
+                pending = pending,
+                progress = s.progress, possibleQuestion = repo.possibleQuestion(s), childActive = s.childActive,
+                unseen = s.sessionId in repo.unseenSessions.value, processCount = s.processCount,
+            )
+            row.takeIf { it.running || it.pending > 0 || it.possibleQuestion || it.unseen }
+        }
+        return (known + active).distinctBy { it.rowKey }
+    }
 
     /** The open chat as a DkSession when it belongs to the listed dir but the listing doesn't know it yet
      *  (brand-new session pre-first-persist). Null once ListSessions returns it — the real row wins. */
@@ -768,7 +795,7 @@ class RepoDesktopModel(
         return DkSession(
             sessionId = sessionId, cwd = cwd, title = title, agent = agent ?: AgentKind.CLAUDE,
             running = live || busy, model = model, group = group, forkedFrom = forkedFrom, rewindOf = rewindOf,
-            unavailable = rowKey in missing, ambiguous = rowKey in ambiguous,
+            unavailable = rowKey in missing, ambiguous = rowKey in ambiguous, progress = progress,
         )
     }
 
@@ -854,6 +881,7 @@ class RepoDesktopModel(
         val openId = repo.sessionKey.value.takeIf { repo.convoId.value != null }
         val streaming = repo.streaming.value
         val listedGroups = customGroups // the listed dir's — mapped once for this derive, not per visit
+        val waiting = repo.pendingApprovals.values.mapNotNull { it.sessionId }.groupingBy { it }.eachCount()
         keys.map { v ->
             val norm = normCwd(v.path)
             val current = normLive != null && norm == normLive
@@ -861,7 +889,10 @@ class RepoDesktopModel(
             var rows = if (current) sessions
             else repo.managedAcceptedFor(v.path)?.let { a -> a.rows.map { it.toSnapshotRow(a.missing, a.ambiguous) } } ?: v.snapshot
             if (live != null) rows = rows.map { it.runningFromDaemon(live, openId, streaming) }
+            if (!current) rows = rows.map { it.copy(pending = waiting[it.sessionId] ?: 0) }
             if (hidden.isNotEmpty()) rows = rows.filterNot { it.sessionId in hidden }
+            val tags = dev.ccpocket.app.ui.session.duplicateTags(rows.map { it.rowKey to it.title })
+            if (tags.isNotEmpty()) rows = rows.map { it.copy(tag = tags[it.rowKey]) }
             DkSessionGroup(
                 path = v.path,
                 name = folderName(v.path),

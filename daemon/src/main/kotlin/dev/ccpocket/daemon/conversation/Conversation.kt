@@ -1543,6 +1543,19 @@ class Conversation(
      *  keep-alive predicate for SessionRegistry.close/scheduleClose/reapIdle. */
     fun isBusy(): Boolean = hasAuthoritativeTurnWork() || hasPendingAsk()
 
+    /** Work that forbids staging or activating a one-turn bridge grant: anything that could still emit a
+     *  tool-permission request of its own and so borrow the next prompt's authority. Narrower than
+     *  [isBusy] in exactly one way — a still-running background shell or monitor does NOT block, because
+     *  it was authorized when the model launched it and, being a plain process, can never ask again.
+     *  Without this carve-out a turn that left a long `until …; do sleep` poll behind refused every
+     *  Feishu request until the poll ended (the owner saw "请求未能启动" on each resend). Sub-agents,
+     *  workflows and unclassified task types still block (see [BackgroundJobRegistry.hasRunningPermissionCapable]). */
+    private fun hasGrantBlockingWork(): Boolean {
+        val state = turnWork
+        return state.executing || state.pendingPromptWork || continuationExpected(state) ||
+            hasPendingAsk() || jobs.hasRunningPermissionCapable()
+    }
+
 
     /**
      * Settle background jobs stuck RUNNING with no update for [staleMs] (a completion event that never came),
@@ -2739,6 +2752,7 @@ class Conversation(
                             TurnDone(
                                 convoId, ev.finalText, usage, error = error,
                                 usageLimitResetAt = dev.ccpocket.daemon.relay.PushPolicy.usageLimitResetAtMs(error),
+                                endedAt = System.currentTimeMillis(),
                             ),
                         )
                         // degraded tracking: consecutive placeholder-only turns mark the session as likely
@@ -3137,14 +3151,16 @@ class Conversation(
      *  only the matching top-level UserReplay (or one-shot SessionInit) activates it. This separates a
      *  staged next request from a late ControlRequest emitted by a phantom continuation of the prior turn.
      *
-     *  A top-level TurnResult is not proof that the process has stopped all work: a background Agent/Bash may
+     *  A top-level TurnResult is not proof that the process has stopped all work: a background Agent/workflow may
      *  continue emitting permission requests afterward. Until that work (and the bounded continuation window)
-     *  settles, fail closed instead of letting it borrow the next prompt's broad grant. */
+     *  settles, fail closed instead of letting it borrow the next prompt's broad grant. A background shell or
+     *  monitor is not such work (it cannot ask): the prompt is queued onto the live process like the App's,
+     *  see [hasGrantBlockingWork]. */
     private suspend fun handOff(text: String, promptId: String?, grant: BridgeGrant): Boolean {
-        if (isBusy()) return false
+        if (hasGrantBlockingWork()) return false
         val token = java.util.UUID.randomUUID().toString()
         val armed = bridgeGrantLock.withLock {
-            if (isBusy() || activeBridgeGrant.get() != null || pendingBridgeGrant.get() != null) {
+            if (hasGrantBlockingWork() || activeBridgeGrant.get() != null || pendingBridgeGrant.get() != null) {
                 false
             } else {
                 pendingBridgeGrant.set(PendingBridgeGrant(token, grant))
@@ -3720,7 +3736,8 @@ class Conversation(
             // Close the race between handOff's busy check and this replay. The stdout pump may have learned
             // that turn A launched background work after B was staged but before B's replay arrived. B may
             // still run, but without broad authority; unknown lineage must ask rather than borrowing B's grant.
-            if (hasBackgroundWork() || hasPendingAsk() || continuationExpected()) {
+            // Background shells/monitors are exempt for the same reason as in handOff: they cannot ask.
+            if (jobs.hasRunningPermissionCapable() || hasPendingAsk() || continuationExpected()) {
                 log.warn("$convoId refused bridge grant activation: earlier work is still unsettled")
                 return@withLock
             }

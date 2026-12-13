@@ -23,9 +23,7 @@ import kotlin.test.assertEquals
 class RunningSessionRowsUiTest {
 
     /**
-     * The seed with its session pins cleared. [DesktopModel.runningVisible] drops a project already
-     * represented by a running PIN (so one live thing never shows twice), and the seed pins s1 in
-     * ~/code/pairlet — which would hide the very rows under test. Nothing else is changed: s1
+     * Clear the seed's session pins to exercise both active rows together. The seed's s1
      * ("Refactor auth module") and s2 ("Fix stream parser test") are both running in that one project.
      */
     private class NoPinsModel : SeedDesktopModel() {
@@ -35,6 +33,29 @@ class RunningSessionRowsUiTest {
             picked += s.sessionId
             super.selectSession(s)
         }
+    }
+
+    @Test
+    fun pendingAndRunningRowsShowTheirOwnExcerpts() = runComposeUiTest {
+        val model = object : SeedDesktopModel() {
+            override val runningRows: List<DkRunningRow> get() {
+                val machine = machines.first { it.active }
+                val project = machine.projects.first()
+                return listOf(
+                    DkRunningRow(machine, project, DkSession("task1", project.path, "Build", running = true,
+                        progress = dev.ccpocket.protocol.SessionProgress("Testing on device", 10))),
+                    DkRunningRow(machine, project, DkSession("task2", project.path, "Plan", possibleQuestion = true,
+                        progress = dev.ccpocket.protocol.SessionProgress("Please confirm a target", 20, true, true))),
+                )
+            }
+        }
+        setContent { PocketTheme { Sidebar(model) } }
+        waitForIdle()
+        onAllNodes(hasTestTag("running:task1") and hasText("Testing on device")).assertCountEquals(1)
+        onAllNodes(hasTestTag("running:task2") and hasText("Please confirm", substring = true)).assertCountEquals(1)
+        val first = onNodeWithTag("running:task2").fetchSemanticsNode().positionInRoot.y
+        val next = onNodeWithTag("running:task1").fetchSemanticsNode().positionInRoot.y
+        kotlin.test.assertTrue(first < next)
     }
 
     @Test

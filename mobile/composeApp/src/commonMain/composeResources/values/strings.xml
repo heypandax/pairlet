@@ -58,7 +58,9 @@
     <string name="exit">Exit</string>
     <string name="filter_hint">Filter projects</string>
     <string name="history_badge">history</string>
-    <string name="dir_open_sessions">Open Sessions</string>
+    <string name="dir_open_sessions">Open sessions</string>
+    <string name="dir_show_idle">Show %1$d more idle sessions</string>
+    <string name="dir_hide_idle">Show fewer idle sessions</string>
     <string name="dir_projects">Projects</string>
     <string name="dir_sessions_opening">Opening %1$s…</string>
     <string name="dir_sessions_open_timeout">No reply from your computer yet for %1$s. A project with many sessions or a slow link can take longer — tap to try again.</string>
@@ -96,6 +98,37 @@
     <string name="st_also_running">Still running</string>
 
     <!-- ── Mobile UI 2.0 · Sessions ───────────────────────────────── -->
+    <string name="ses_pending">Needs you</string>
+    <string name="ses_possible">May need your input</string>
+    <string name="ses_question_hint">Possible question</string>
+    <string name="ses_child">Subtask activity</string>
+    <string name="ses_processes">%1$d processes</string>
+    <string name="home_search">Search sessions</string>
+    <string name="home_search_hint">Search sessions, projects or agents</string>
+    <string name="home_empty">No conversations yet</string>
+    <string name="home_empty_hint">Resume a conversation in Projects or tap + to start one.</string>
+    <string name="home_history_retry">Could not load sessions. Try again</string>
+    <string name="home_no_match">No matching sessions</string>
+    <string name="home_projects">Browse projects</string>
+    <string name="home_remove">Remove from list</string>
+    <string name="home_remove_hint">Keep history. New messages bring it back.</string>
+    <string name="home_local_name">Rename</string>
+    <string name="home_pinned">Pinned</string>
+    <string name="home_recent">Recent sessions</string>
+    <string name="home_unread">Unread</string>
+    <string name="ses_more">Session options</string>
+    <string name="ses_later">For later</string>
+    <string name="ses_replace_later">Replace saved reminder</string>
+    <string name="ses_cancel_later">Remove from later</string>
+    <string name="ses_skip">Dismiss reminder</string>
+    <string name="ses_handled">Mark handled</string>
+    <string name="ses_undo_mark">Remove mark</string>
+    <string name="ses_later_hint">Keep one reminder per session until handled or removed</string>
+    <string name="ses_skip_hint">Only dismiss this reply. Nothing is sent to the agent.</string>
+    <string name="ses_home_alias">Local short name</string>
+    <string name="ses_alias_hint">Only on this device’s home screen. Clear to reset.</string>
+    <string name="ses_saved">Saved</string>
+    <string name="ses_other_open">Also open</string>
     <string name="ses_active">Active</string>
     <string name="ses_recent">Recent</string>
     <string name="ses_conn_online">online</string>
@@ -1496,8 +1529,8 @@
     <string name="proj_machine_line">%1$s · %2$s</string>
     <!-- the wait for the project list, told once in the header (issue #261) — it names the computer being
          read, and replaces both "connecting…" and the engineer's note that used to sit under the rows -->
-    <string name="proj_loading_on_machine">Reading projects on %1$s…</string>
-    <string name="proj_loading_projects">Reading projects…</string>
+    <string name="proj_loading_on_machine">Reading sessions on %1$s…</string>
+    <string name="proj_loading_projects">Reading sessions…</string>
     <string name="proj_state_reconnecting">reconnecting</string>
     <string name="proj_open_computers">Computers</string>
     <string name="proj_more">More options</string>

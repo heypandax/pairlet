@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -40,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.ccpocket.app.data.FocusSection
+import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.app.resources.*
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
@@ -125,7 +129,18 @@ internal fun NewGroupRow(onClick: () -> Unit) {
 
 /** Text-input dialog reused for creating and renaming a group. [initial] seeds the field (rename). */
 @Composable
-private fun GroupNameDialog(title: String, initial: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun RenameSessionDialog(initial: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) =
+    GroupNameDialog(stringResource(Res.string.session_rename), initial, onConfirm, onDismiss, session = true)
+
+@Composable
+private fun GroupNameDialog(
+    title: String,
+    initial: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+    session: Boolean = false,
+    localAlias: Boolean = false,
+) {
     var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -135,14 +150,15 @@ private fun GroupNameDialog(title: String, initial: String, onConfirm: (String) 
         title = { Text(title) },
         text = {
             OutlinedTextField(
-                name, { name = it },
+                name, { if (!localAlias || it.length <= 64) name = it },
                 singleLine = true,
-                placeholder = { Text(stringResource(Res.string.group_name_hint)) },
+                placeholder = { if (!localAlias) Text(stringResource(if (session) Res.string.session_rename_hint else Res.string.group_name_hint)) },
+                supportingText = if (localAlias) ({ Text(stringResource(Res.string.ses_alias_hint)) }) else null,
                 modifier = Modifier.fillMaxWidth(),
             )
         },
         confirmButton = {
-            TextButton(onClick = { if (name.isNotBlank()) { onConfirm(name.trim()); onDismiss() } }) {
+            TextButton(onClick = { if (localAlias || name.isNotBlank()) { onConfirm(name.trim()); onDismiss() } }) {
                 Text(stringResource(Res.string.done), color = Tok.accent)
             }
         },
@@ -203,6 +219,7 @@ internal fun MoveSessionSheet(
     groups: List<SessionGroup>,
     onAssign: (String?) -> Unit,
     onArchive: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sectioned = groups.isNotEmpty() && onArchive != null
@@ -232,8 +249,11 @@ internal fun MoveSessionSheet(
             if (session.group != null) {
                 SheetActionRow(stringResource(Res.string.group_move_out), Tok.tx2) { onAssign(null); onDismiss() }
             }
+            if (sectioned) SheetSectionLabel(stringResource(Res.string.session_section), top = 16.dp)
+            onRename?.let { rename ->
+                SheetActionRow(stringResource(Res.string.session_rename), Tok.tx) { rename(); onDismiss() }
+            }
             onArchive?.let { archive ->
-                if (sectioned) SheetSectionLabel(stringResource(Res.string.session_section), top = 16.dp)
                 SheetActionRow(
                     stringResource(Res.string.archive_session), Tok.tx,
                     // the sub-line is what separates this from the desktop's local hover-✕: archiving is
@@ -271,5 +291,48 @@ private fun SheetActionRow(label: String, color: Color, sub: String? = null, onC
     ) {
         Text(label, color = color, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
         sub?.let { Text(it, color = Tok.muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp)) }
+    }
+}
+
+/** Home-only actions. The agent's session name, permissions and input are never modified. */
+@Composable
+internal fun HomeSessionActions(repo: PocketRepository, row: ProjectSession, onDismiss: () -> Unit) {
+    val s = row.session
+    val alias = row.choice?.alias
+    var naming by remember { mutableStateOf(false) }
+    if (naming) {
+        GroupNameDialog(
+            stringResource(Res.string.ses_home_alias), alias.orEmpty(),
+            { repo.setSessionAlias(s.agent, s.sessionId, it) }, onDismiss, localAlias = true,
+        )
+        return
+    }
+    PocketSheet(onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 14.dp, top = 4.dp)) {
+            Text(
+                row.title ?: stringResource(Res.string.session_fallback),
+                color = Tok.tx, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            SheetActionRow(stringResource(if (row.pin > 0) Res.string.menu_unpin_session else Res.string.menu_pin_session), Tok.accent) {
+                repo.toggleHomePin(row.key)
+                onDismiss()
+            }
+            SheetActionRow(stringResource(Res.string.home_local_name), Tok.tx, stringResource(Res.string.ses_alias_hint)) {
+                naming = true
+            }
+            // Keep the previous release's explicit reminders until their owner clears them.
+            if (row.choice?.later != null) {
+                SheetActionRow(stringResource(Res.string.ses_cancel_later), Tok.tx) {
+                    repo.markReply(s.agent, s.sessionId, null) { it.copy(later = null) }
+                    onDismiss()
+                }
+            }
+            if (row.section != FocusSection.PENDING) {
+                SheetActionRow(stringResource(Res.string.home_remove), Tok.tx, stringResource(Res.string.home_remove_hint)) {
+                    repo.removeFromHome(row.key)
+                    onDismiss()
+                }
+            }
+        }
     }
 }

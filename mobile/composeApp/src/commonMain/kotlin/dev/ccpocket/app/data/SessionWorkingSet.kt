@@ -1,6 +1,8 @@
 package dev.ccpocket.app.data
 
+import dev.ccpocket.protocol.ActiveSession
 import dev.ccpocket.protocol.AgentKind
+import dev.ccpocket.protocol.SessionProgress
 import dev.ccpocket.protocol.DirectoryEntry
 
 /**
@@ -42,6 +44,10 @@ data class RunningSession(
     val executing: Boolean,
     /** Whether an executing/busy transition is safe to use as a completion edge (#239). */
     val workStateAuthoritative: Boolean,
+    val progress: SessionProgress? = null,
+    val possibleQuestion: Boolean = false,
+    val childActive: Boolean = false,
+    val processCount: Int = 1,
 )
 
 /** One switcher row. [current] marks the session on screen; [running] and [unseen] drive its badges. */
@@ -57,7 +63,32 @@ data class SessionSwitcherItem(
     val agent: AgentKind? = null,
     /** when this device last opened it (epoch ms); 0 for a running session never opened here. */
     val lastOpenedAt: Long = 0,
-)
+    val progress: SessionProgress? = null,
+    val possibleQuestion: Boolean = false,
+    val childActive: Boolean = false,
+    val processCount: Int = 1,
+    val pending: Boolean = false,
+) {
+    val section get() = focusSection(pending, possibleQuestion, executing, unseen)
+}
+
+/** A question can still be outstanding after its reply was read. Surfaces choose whether to
+ * show seen questions, but all expire and disarm on new activity in exactly the same way. */
+internal fun ActiveSession.recentQuestion(now: Long): SessionProgress? = progress?.takeIf {
+    !executing && !busy && !childActive && it.completed && it.possibleQuestion &&
+        now - it.at in -60_000..86_400_000 && hasQuestionEvidence(it.text)
+}
+
+/** Display priority only. POSSIBLE never enters the approval queue. */
+enum class FocusSection { PENDING, POSSIBLE, WORKING, RESULT, LATER, OPEN }
+
+fun focusSection(pending: Boolean, possible: Boolean, working: Boolean, unseen: Boolean) = when {
+    pending -> FocusSection.PENDING
+    working -> FocusSection.WORKING
+    possible -> FocusSection.POSSIBLE
+    unseen -> FocusSection.RESULT
+    else -> FocusSection.OPEN
+}
 
 /**
  * The switcher's whole read-model. [running] and [recent] are disjoint (running wins) and BOTH exclude
@@ -93,7 +124,10 @@ fun mruTouch(list: List<WorkingSetEntry>, entry: WorkingSetEntry, limit: Int = W
  * section uses (`open || busy` at the project level, then one row per [DirectoryEntry.activeSessions]),
  * with the legacy single-session fields as the fallback for an older daemon that omits the array.
  */
-fun runningSessions(dirs: List<DirectoryEntry>): List<RunningSession> =
+fun runningSessions(
+    dirs: List<DirectoryEntry>,
+    possibleQuestion: (ActiveSession) -> Boolean = { false },
+): List<RunningSession> =
     dirs.filter { it.open || it.busy }.flatMap { e ->
         val project = e.name.ifBlank { projectLabelOf(e.path) }
         if (e.activeSessions.isNotEmpty()) {
@@ -101,10 +135,12 @@ fun runningSessions(dirs: List<DirectoryEntry>): List<RunningSession> =
                 RunningSession(
                     dirKey = e.path, sessionId = s.sessionId,
                     title = s.title?.takeIf { it.isNotBlank() } ?: project,
-                    project = project, agent = s.agent, executing = s.executing || s.busy,
+                    project = project, agent = s.agent, executing = s.executing || s.busy || s.childActive,
                     // busy is always daemon-owned; executing needs the explicit source bit because a
                     // terminal Claude row may only mean "its transcript changed in the last 30 seconds".
-                    workStateAuthoritative = s.busy || s.executingAuthoritative,
+                    workStateAuthoritative = s.busy || (s.executingAuthoritative && (!s.childActive || s.executing)),
+                    progress = s.progress, possibleQuestion = possibleQuestion(s),
+                    childActive = s.childActive, processCount = s.processCount,
                 )
             }
         } else {
@@ -149,15 +185,9 @@ fun markFinishedAway(
 }
 
 /**
- * Assemble the switcher's read-model. [running] keeps the daemon's order (executing-first per project,
- * projects newest-first); [recent] is MRU order MINUS anything already shown as running — so the previous
- * session sits at the top of `recent` unless it's still running, in which case it's at the top of `running`.
- * Either way it's the first row of the sheet, which is the one guarantee the "jump back" gesture needs.
- *
- * [approvals] is the seam for "another session is waiting on you": today the daemon binds an ask to the
- * connection that opened its conversation, so the phone only ever holds the CURRENT session's ask and this
- * arrives empty — [attention] then means finished-while-away only. When asks go account-wide, passing their
- * session ids here lights the same badge with no other change.
+ * Assemble the switcher in MRU order, excluding current and deduplicating recent against open.
+ * The sheet groups these rows by priority without changing the switch-back order.
+ * Only real pending requests enter [approvals]. A tentative question can light the chip independently.
  */
 fun buildWorkingSet(
     running: List<RunningSession>,
@@ -182,7 +212,7 @@ fun buildWorkingSet(
             project = r?.project ?: m?.project ?: projectLabelOf(currentDirKey ?: ""),
             running = r != null, executing = r?.executing == true,
             current = true, unseen = false, // the session you're looking at is seen by definition
-            agent = r?.agent ?: m?.agent, lastOpenedAt = m?.at ?: 0,
+            agent = r?.agent ?: m?.agent, lastOpenedAt = m?.at ?: 0, progress = r?.progress,
         )
     }
 
@@ -190,11 +220,13 @@ fun buildWorkingSet(
         val m = mruById[r.sessionId]
         SessionSwitcherItem(
             dirKey = r.dirKey, sessionId = r.sessionId,
-            // a title the user actually saw beats the daemon's derived one for a session opened here
-            title = m?.title?.takeIf { it.isNotBlank() } ?: r.title,
+            // Prefer fresh transcript titles after a rename. Retain MRU labels for scalar-only peers.
+            title = if (r.progress != null && r.title != r.project) r.title else m?.title?.takeIf { it.isNotBlank() } ?: r.title,
             project = r.project, running = true, executing = r.executing,
             current = false, unseen = r.sessionId in unseen,
             agent = r.agent ?: m?.agent, lastOpenedAt = m?.at ?: 0,
+            progress = r.progress, possibleQuestion = r.possibleQuestion, pending = r.sessionId in approvals,
+            childActive = r.childActive, processCount = r.processCount,
         )
     }
         // Most-recently-visited first, same rule `recent` follows — so "the session I just came from" is
@@ -210,7 +242,7 @@ fun buildWorkingSet(
         SessionSwitcherItem(
             dirKey = m.dirKey, sessionId = m.sessionId, title = m.title, project = m.project,
             running = false, executing = false, current = false, unseen = m.sessionId in unseen,
-            agent = m.agent, lastOpenedAt = m.at,
+            agent = m.agent, lastOpenedAt = m.at, pending = m.sessionId in approvals,
         )
     }
 
@@ -220,7 +252,7 @@ fun buildWorkingSet(
         recent = recentItems,
         current = current,
         otherCount = others.size,
-        attention = others.any { it.unseen } || approvals.any { it != currentSessionId },
+        attention = others.any { it.unseen || it.possibleQuestion } || approvals.any { it != currentSessionId },
     )
 }
 

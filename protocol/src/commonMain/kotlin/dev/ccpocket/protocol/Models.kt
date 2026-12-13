@@ -214,6 +214,19 @@ data class SessionSummary(
      * optional both ways; never an authorization input on the client.
      */
     val observation: SessionObservation? = null,
+    val progress: SessionProgress? = null,
+)
+
+/** Short visible assistant text. Only an explicit turn end supplies a completion, never file activity.
+ * [possibleQuestion] is a display hint, never an approval or a request to send input. */
+@Serializable
+data class SessionProgress(
+    val text: String,
+    val at: Long,
+    val completed: Boolean = false,
+    val possibleQuestion: Boolean = false,
+    /** Last actual user message, independent of tool/stream timestamps. Missing on legacy peers. */
+    val userAt: Long? = null,
 )
 
 /**
@@ -326,6 +339,10 @@ data class ActiveSession(
      *  terminal transcript-mtime heuristics and old daemons; clients may under-report completions in that
      *  case, but must never invent one when a recency window expires (#239). */
     val executingAuthoritative: Boolean = false,
+    val progress: SessionProgress? = null,
+    /** Recent activity in an async child is not a daemon-owned background job. */
+    val childActive: Boolean = false,
+    val processCount: Int = 1,
 )
 
 /**

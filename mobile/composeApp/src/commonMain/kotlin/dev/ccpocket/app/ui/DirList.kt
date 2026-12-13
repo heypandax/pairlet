@@ -14,19 +14,24 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import dev.ccpocket.app.data.ALL_AGENTS
+import dev.ccpocket.app.data.FocusSection
+import dev.ccpocket.app.data.HomeSession
+import dev.ccpocket.app.data.messageTime
+import dev.ccpocket.app.data.SessionChoice
+import dev.ccpocket.app.data.hasQuestionEvidence
 import dev.ccpocket.app.data.agentFilterIsAll
+import dev.ccpocket.app.data.managedRowKeyOf
+import dev.ccpocket.app.data.recentQuestion
+import dev.ccpocket.app.ui.session.SessionAttention
+import dev.ccpocket.app.ui.session.attentionFor
+import dev.ccpocket.app.ui.session.duplicateTags
+import dev.ccpocket.protocol.ActiveSession
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.DirectoryEntry
-
-/** A row in the project browser, computed from the flat [DirectoryEntry] list client-side. */
-sealed interface DirRow {
-    data class Header(val label: String) : DirRow
-
-    /** [direct] = a live-section row: tapping jumps straight into the running session (not the session list). */
-    data class Dir(val entry: DirectoryEntry, val showPath: Boolean, val direct: Boolean = false) : DirRow
-}
+import dev.ccpocket.protocol.HomeThread
 
 // Project paths arrive in the daemon HOST's native format: Unix "/a/b" OR Windows "C:\a\b". Split on
 // either separator, but rebuild paths with the ORIGINAL separator so equality against DirectoryEntry.path
@@ -156,42 +161,14 @@ fun TailPathText(
     )
 }
 
-/**
- * Rows for the project browser: one "Open Sessions" section (every project with a live session —
- * the running/idle badge on the row tells them apart), then ALL projects. Live projects appear
- * twice on purpose — the top section jumps straight into the running session, the Projects copy
- * keeps the session list and "New session" reachable. The daemon sorts by transcript mtime.
- * Section labels come in pre-localized (this runs inside remember{}, outside composition).
- */
 /** The entries for the pinned [paths] (in pin order) that are still present in [dirs]. Shared by the flat
  *  and tree views so both resolve pins the same way. */
 fun pinnedEntries(dirs: List<DirectoryEntry>, paths: List<String>): List<DirectoryEntry> =
     paths.mapNotNull { p -> dirs.firstOrNull { it.path == p } }
 
-/** One live-section row PER running session: a project whose daemon reports several
- *  [DirectoryEntry.activeSessions] expands into one entry-copy per session, so every existing
- *  cell/tap path keeps working. Each copy carries its session as the legacy single fields AND as a
- *  one-element activeSessions (the tap needs its agent). Entries from older daemons pass through. */
-fun expandLiveSessions(e: DirectoryEntry): List<DirectoryEntry> =
-    if (e.activeSessions.size <= 1) listOf(e)
-    else e.activeSessions.map { s ->
-        e.copy(
-            activeSessionId = s.sessionId, activeSessionTitle = s.title, gitBranch = s.gitBranch,
-            executing = s.executing, busy = s.busy, activeSessions = listOf(s),
-        )
-    }
-
-/** The backend of the entry's linked live session ([DirectoryEntry.activeSessionId]). CLAUDE when the
- *  daemon didn't say (older daemon / transcript-derived active — those are always Claude transcripts):
- *  resuming must NOT fall back to the user's default-agent preference, which forked Claude sessions
- *  under the Codex backend and vice versa. */
-fun liveAgent(e: DirectoryEntry): AgentKind =
-    e.activeSessions.firstOrNull { it.sessionId == e.activeSessionId }?.agent ?: AgentKind.CLAUDE
-
-/** The external trigger source of the entry's linked live session (issue #91) — "feishu-bot" when a
- *  bridge opened it, null for a person's session (or an older daemon that doesn't stamp it). */
-fun liveOrigin(e: DirectoryEntry): String? =
-    e.activeSessions.firstOrNull { it.sessionId == e.activeSessionId }?.origin
+/** Merely having the terminal open does not mean its agent is working. */
+internal val DirectoryEntry.hasOngoingWork: Boolean
+    get() = executing || busy || activeSessions.any { it.executing || it.busy || it.childActive }
 
 /**
  * Apply the persisted session-agent filter to PROJECT rows too (issue #188). [DirectoryEntry.sessionAgents]
@@ -305,38 +282,113 @@ internal fun dirEmptyKind(
     else -> DirEmptyKind.NO_PROJECTS // no query, no agent filter, still nothing renderable
 }
 
-fun buildDirRows(
+/** Home is a single timeline. Section describes the current status only, never priority. */
+internal data class ProjectSession(
+    val project: DirectoryEntry,
+    val session: ActiveSession,
+    val section: FocusSection,
+    val needsAnswer: Boolean,
+    val tag: String? = null,
+    val decision: ProjectDecision? = null,
+    val choice: SessionChoice? = null,
+    val closed: Boolean = false,
+    val title: String? = session.title?.trim()?.takeIf { it.isNotEmpty() },
+    val pin: Long = 0,
+    val displayTime: Long? = null,
+    val unread: Boolean = false,
+) {
+    val sessionKey get() = managedRowKeyOf(session.agent, session.sessionId)
+    val key get() = sessionKey
+    val preview: String? get() {
+        val request = decision?.request?.takeIf { title == decision.subject }
+        return (request ?: decision?.question ?: session.progress?.takeIf { it.completed }?.text)
+            ?.trim()?.takeIf { it.isNotEmpty() && it != title }
+    }
+}
+
+internal data class ProjectOverview(
+    val projects: List<DirectoryEntry>,
+    val pinned: List<DirectoryEntry>,
+    val sessions: List<ProjectSession>,
+)
+
+/** Merge by native identity before filtering or searching. A newer message wins over a cached
+ * preview. The live process alone owns running/approval state and never determines order. */
+internal fun projectOverview(
     dirs: List<DirectoryEntry>,
-    query: String,
     pinned: List<String>,
-    pinnedLabel: String,
-    openSessionsLabel: String,
-    projectsLabel: String,
-): List<DirRow> {
+    query: String,
+    attention: List<SessionAttention>,
+    unseen: Set<String>,
+    now: Long = dev.ccpocket.app.epochMillis(),
+    choices: Map<String, SessionChoice> = emptyMap(),
+    agents: Set<AgentKind> = ALL_AGENTS,
+    home: Map<String, HomeSession> = emptyMap(),
+    hidden: Set<HomeThread> = emptySet(),
+    possible: (ActiveSession) -> Boolean,
+): ProjectOverview {
+    val byPath = dirs.associateBy { it.path }
+    val rows = linkedMapOf<String, ProjectSession>()
+    fun add(e: DirectoryEntry, s: ActiveSession, closed: Boolean) {
+        val key = managedRowKeyOf(s.agent, s.sessionId)
+        if (s.agent !in agents || key in rows || s.sessionId.isBlank()) return
+        if (hidden.isNotEmpty() && HomeThread(e.path, s.agent, s.sessionId) in hidden) return
+        val saved = home[key]
+        val request = attentionFor(s.sessionId, e.path, attention)
+        val choice = choices[key]
+        val at = maxOf(saved?.at ?: 0L, s.progress?.messageTime() ?: 0L, choice?.later?.at ?: 0L)
+        if (saved?.removedThrough != null && saved.removedThrough >= at && request == null) return
+        val working = s.executing || s.busy || s.childActive
+        val progress = s.progress?.takeIf { it.messageTime() >= at } ?: saved?.preview?.takeIf { it.at >= at }
+        val current = s.copy(title = s.title?.takeIf { it.isNotBlank() } ?: saved?.title, progress = progress)
+        val dismissed = progress != null && choice?.dismissedAt == progress.at
+        val decision = if (request == null && !working) current.recentQuestion(now)?.let { decisionExcerpt(it.text) } else null
+        val unread = !dismissed && current.sessionId in unseen
+        val status = when {
+            request != null -> FocusSection.PENDING
+            working -> FocusSection.WORKING
+            !dismissed && (decision != null || (possible(current) && progress?.text?.let(::hasQuestionEvidence) == true)) &&
+                (choice?.later == null || at > choice.later.at) -> FocusSection.POSSIBLE
+            unread && (choice?.later == null || at > choice.later.at) -> FocusSection.RESULT
+            choice?.later != null -> FocusSection.LATER
+            else -> FocusSection.OPEN
+        }
+        rows[key] = ProjectSession(e, current, status, request?.isQuestion == true, decision = decision,
+            choice = choice, closed = closed, pin = saved?.pin ?: 0,
+            displayTime = at.takeIf { it > 0 }, unread = unread)
+    }
+    for (e in dirs) {
+        if (!e.open && !e.busy) continue
+        val live = e.activeSessions.ifEmpty {
+            listOfNotNull(e.activeSessionId?.let { ActiveSession(it, e.activeSessionTitle, e.executing, e.busy, e.gitBranch) })
+        }
+        live.forEach { add(e, it, false) }
+    }
+    fun project(path: String) = byPath[path] ?: DirectoryEntry(path, folderName(path), isDir = true)
+    for (saved in home.values) {
+        if (saved.key !in rows) add(project(saved.path), ActiveSession(saved.id, saved.title, agent = saved.agent), true)
+    }
+    for ((key, choice) in choices) {
+        val link = choice.later ?: continue
+        if (key !in rows && key !in home) add(project(link.path), ActiveSession(link.id, link.title, agent = link.agent), true)
+    }
+    val all = rows.values
+    val tags = duplicateTags(all.map { it.key to it.title.orEmpty() })
     val q = query.trim()
-    // match path + project name + the LIVE session's title (what the card shows). Idle-session titles and
-    // transcript content aren't in this flat list — searching those needs a daemon-side session search.
-    val filtered = if (q.isEmpty()) dirs else dirs.filter {
-        it.path.contains(q, ignoreCase = true) ||
-            it.name.contains(q, ignoreCase = true) ||
-            it.activeSessionTitle?.contains(q, ignoreCase = true) == true
+    fun matchesProject(e: DirectoryEntry) = e.name.contains(q, true) || e.path.contains(q, true)
+    val named = all.map { row ->
+        val title = row.choice?.alias ?: row.suggestTitle(row.key in tags)
+        if (title == row.title) row else row.copy(title = title)
     }
-    // a session with running background work stays "open" in the list even if its claude process check lags;
-    // a project hosting several live sessions gets one row EACH (the row tap resumes that session directly)
-    val live = filtered.filter { it.open || it.busy }.flatMap(::expandLiveSessions)
-    // pinned-to-top, in pin order; only those still present (and matching the filter). Like the live section,
-    // a pinned project also keeps its copy in the full Projects list below.
-    val pins = pinnedEntries(filtered, pinned)
-    val rows = ArrayList<DirRow>()
-    fun section(label: String, items: List<DirectoryEntry>, direct: Boolean) {
-        if (items.isEmpty()) return
-        if (label.isNotEmpty()) rows += DirRow.Header(label)
-        items.forEach { rows += DirRow.Dir(it, showPath = true, direct = direct) }
-    }
-    section(pinnedLabel, pins, direct = true)
-    section(openSessionsLabel, live, direct = true)
-    section(if (live.isNotEmpty() || pins.isNotEmpty()) projectsLabel else "", filtered, direct = false)
-    return rows
+    val displayTags = duplicateTags(named.map { it.key to it.title.orEmpty() })
+    val sessions = named.map { it.copy(tag = displayTags[it.key] ?: tags[it.key]) }.filter {
+        q.isEmpty() || matchesProject(it.project) || it.title?.contains(q, true) == true ||
+            it.session.title?.contains(q, true) == true || it.choice?.later?.title?.contains(q, true) == true ||
+            it.session.agent.name.contains(q, true) || it.session.progress?.text?.contains(q, true) == true ||
+            it.tag?.let { tag -> "#$tag".contains(q, true) } == true
+    }.sortedWith(compareByDescending<ProjectSession> { it.pin }.thenByDescending { it.displayTime ?: 0L }.thenBy { it.key })
+    val projects = if (q.isEmpty()) dirs else dirs.filter(::matchesProject)
+    return ProjectOverview(projects, pinnedEntries(projects, pinned), sessions)
 }
 
 // ── tree browse: a client-side hierarchy over the flat project list ───────────────────────────────

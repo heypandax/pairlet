@@ -69,6 +69,26 @@ class SessionSwitcherUiTest {
     }
 
     @Test
+    fun sameNameRowsShowTheirOwnProgressAndOnlyRealAsksCountAsApprovals() = runComposeUiTest {
+        val now = dev.ccpocket.app.epochMillis()
+        val repo = PocketRepository(CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), account("parallel"))
+        val ask = ActiveSession("s-1111", "Build", progress = dev.ccpocket.protocol.SessionProgress("Please confirm a target", now, true, true))
+        val busy = ActiveSession("s-2222", "Build", progress = dev.ccpocket.protocol.SessionProgress("Testing on device", now), childActive = true)
+        repo.receiveForTest(dev.ccpocket.protocol.Directories(listOf(
+            liveDir("/w/shared", "s-2222", "Build").copy(activeSessions = listOf(busy, ask)),
+        )))
+        val set = repo.workingSet()
+        assertTrue(set.attention)
+        assertTrue(repo.pendingApprovals.isEmpty())
+        setContent { PocketTheme { SessionSwitcherSheet(set, onSelect = {}, onAllProjects = {}, onDismiss = {}) } }
+        waitForIdle()
+        assertPresent("#1111 · Build")
+        assertPresent("Please confirm a target")
+        assertPresent("#2222 · Build")
+        assertPresent("Testing on device")
+    }
+
+    @Test
     fun executingAndIdleOpenSessionsAreNamedDifferently() = runComposeUiTest {
         setContent {
             val repo = PocketRepository(rememberCoroutineScope(), account("acct-state-labels")).apply {

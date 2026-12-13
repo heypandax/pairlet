@@ -325,7 +325,7 @@ class ResetInventoryTest {
         }
 
         /** Owned helper objects whose fields are inventoried individually, under this key prefix. */
-        val EXPANDED = mapOf("transcript" to "transcript", "sidePanes" to "sidePanes", "sessionCache" to "sessionCache", "modelCatalogPolicy" to "modelCatalogPolicy")
+        val EXPANDED = mapOf("results" to "results", "transcript" to "transcript", "sidePanes" to "sidePanes", "sessionCache" to "sessionCache", "modelCatalogPolicy" to "modelCatalogPolicy")
 
         /** Fields outside the inventory, each with the reason. Not state, or state owned by a helper. */
         val IGNORED: Map<String, String> = buildMap {
@@ -481,6 +481,15 @@ class ResetInventoryTest {
             pinnedPaths                  K R K K K K K K
             workingSetMru                K R K K K K K K
             unseenSessions               R R K K K K K K
+            resultsAccount               R R K K K K K K
+            results.entries              R R K K K K K K
+            results.home                 R R K K K K K K
+            results.history              R R K K K K K K
+            results.homeDirty            R R K K K K K K
+            results.followOffset         R R K K K K K K
+            results.pendingSends         R R K K K K K K
+            results.choices              R R K K K K K K
+            results.dirty                R R K K K K K K
             lastWorkingSessions          R R K K K K K K
             lastWorkingDirectories       R R K K K K K K
             sessionKey                   K K R C K K K K  # OK-身份

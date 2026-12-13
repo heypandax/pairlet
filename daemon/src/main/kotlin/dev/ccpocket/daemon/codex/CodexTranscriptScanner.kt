@@ -119,7 +119,8 @@ object CodexTranscriptScanner {
      *  tick and this refresh pay for at most one parse of the file per mtime between them. */
     private fun summarizeActive(file: Path, titles: Map<String, String>): SessionSummary? {
         val stamp = stampOf(file)
-        val parsed = scanned(file, stamp, workdir = null)?.parsed ?: return null
+        val scan = scanned(file, stamp, workdir = null) ?: return null
+        val parsed = scan.parsed ?: return null
         if (parsed.isSubagent) return null
         val sid = parsed.id ?: return null
         val recorded = parsed.cwd ?: return null
@@ -140,7 +141,17 @@ object CodexTranscriptScanner {
             version = version,
             live = System.currentTimeMillis() - mtime < LIVE_WINDOW_MS,
             agent = AgentKind.CODEX,
+            progress = scan.progress,
         )
+    }
+
+    /** The directory probe only supplies the newest thread per cwd. For a known sibling use its own
+     * rollout, checking both the meta id and the project before attaching any assistant text. */
+    internal fun activeSibling(id: String, cwdKey: String): SessionSummary? {
+        val file = CodexPaths.findSession(id) ?: return null
+        return summarizeActive(file, threadNames())?.takeIf {
+            it.sessionId == id && ProjectPaths.canonicalKey(it.cwd) == cwdKey
+        }
     }
 
     // Codex's session_index.jsonl (id → thread title) — memoized by the index's mtime so a directory list
@@ -362,7 +373,10 @@ object CodexTranscriptScanner {
      *  `session_meta` header) and the runtime settings that were being merged line by line anyway. Keeping
      *  them together is the whole of issue #300: the summary path and the model/context path used to be two
      *  separate full parses of the same bytes, always requested within the same session open or tick. */
-    private data class Scanned(val parsed: Parsed?, val runtime: RuntimeState, val turns: TurnEvidence? = null)
+    private data class Scanned(
+        val parsed: Parsed?, val runtime: RuntimeState, val turns: TurnEvidence? = null,
+        val progress: dev.ccpocket.protocol.SessionProgress? = null,
+    )
 
     private val scanCache = MtimeMemo<Scanned>(MEMO_MAX)
 
@@ -389,6 +403,7 @@ object CodexTranscriptScanner {
         var subagent = false
         var runtime = RuntimeState()
         var turns: TurnEvidence? = null
+        val progress = dev.ccpocket.daemon.disk.SessionProgressReader()
         file.bufferedReader().use { r ->
             val first = r.readLine()
             val firstObj = first?.let { runCatching { json.parseToJsonElement(it.trim()) }.getOrNull() as? JsonObject }
@@ -419,6 +434,7 @@ object CodexTranscriptScanner {
                 val obj = runCatching { json.parseToJsonElement(line.trim()) }.getOrNull() as? JsonObject
                 if (obj != null) runtime = mergeRuntimeState(runtime, obj)
                 if (obj != null) turns = mergeTurnEvidence(turns, obj)
+                if (obj != null) progress.codex(obj)
                 val p = obj?.takeIf { it.str("type") == "response_item" }?.obj("payload")
                 if (p != null && p.str("type") == "message" && p.str("role") == "user") {
                     val t = codexMessageText(p)
@@ -427,6 +443,7 @@ object CodexTranscriptScanner {
                     if (t != null && !isSyntheticUserText(t)) {
                         userCount++
                         if (firstPrompt == null) firstPrompt = t
+                        progress.user(obj)
                     }
                 }
                 line = r.readLine()
@@ -436,6 +453,7 @@ object CodexTranscriptScanner {
             parsed = if (hasMeta) Parsed(id, cwd, version, firstPrompt, userCount, subagent) else null,
             runtime = runtime,
             turns = turns,
+            progress = progress.snapshot(),
         )
     }
 
@@ -471,6 +489,7 @@ object CodexTranscriptScanner {
             version = version,
             live = System.currentTimeMillis() - mtime < LIVE_WINDOW_MS,
             agent = AgentKind.CODEX,
+            progress = scan.progress,
             model = scan.runtime.model,
         )
     }

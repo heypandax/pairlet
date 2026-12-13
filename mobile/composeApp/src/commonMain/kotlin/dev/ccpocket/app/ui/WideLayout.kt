@@ -14,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,6 +148,8 @@ internal fun ContentRouter(
     chatListStateForTest: LazyListState? = null,
 ) {
     val wide = LocalWideLayout.current
+    // Keep the origin across a project history or chat push, but start each computer on Sessions.
+    val projects = remember(repo, repo.paired.value?.accountId) { mutableStateOf(false) }
     // switchingSession keeps the chat mounted across a chat→chat switch:
     // openSession nulls convoId while it waits for the daemon, and without
     // this the switcher bounced you out to a session list for a beat (#165)
@@ -157,7 +161,7 @@ internal fun ContentRouter(
                 // the phone's list derivation in both shapes, so a sessions list opened in the wide left pane is the
                 // sessions list, with its own Back to Projects
                 if (repo.sessionsDir.value != null) SessionsScreen(repo, onOpenInbox = onOpenInbox)
-                else DirectoryScreen(repo, onOpenFleet = onOpenFleet, onOpenInbox = onOpenInbox)
+                else DirectoryScreen(repo, onOpenFleet = onOpenFleet, onOpenInbox = onOpenInbox, projectPage = projects)
             }
         }
         if (wide) Box(Modifier.width(Metric.hairline).fillMaxHeight().background(Tok.hair))

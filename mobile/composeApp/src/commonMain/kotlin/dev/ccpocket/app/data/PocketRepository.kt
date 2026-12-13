@@ -152,6 +152,8 @@ import dev.ccpocket.protocol.FileUploadProgress
 import dev.ccpocket.protocol.MAX_UPLOAD_BYTES
 import dev.ccpocket.protocol.isImageFile
 import dev.ccpocket.protocol.ListDirectories
+import dev.ccpocket.protocol.ListHomeHistory
+import dev.ccpocket.protocol.HomeHistoryPage
 import dev.ccpocket.protocol.ListPendingApprovals
 import dev.ccpocket.protocol.ListPathEntries
 import dev.ccpocket.protocol.ListSessionFiles
@@ -199,6 +201,7 @@ import dev.ccpocket.protocol.SessionGone
 import dev.ccpocket.protocol.SessionLive
 import dev.ccpocket.protocol.DaemonInfo
 import dev.ccpocket.protocol.SessionSummary
+import dev.ccpocket.protocol.SessionProgress
 import dev.ccpocket.protocol.AuthLogin
 import dev.ccpocket.protocol.AuthLoginCancel
 import dev.ccpocket.protocol.AuthLoginCode
@@ -936,8 +939,137 @@ class PocketRepository(
         workingSetKey(accountId)?.let { decodeWorkingSet(SecureStore.getString(it)) } ?: emptyList(),
     )
 
-    /** Sessions whose real work (`executing || busy`) settled while the user was looking at something
-     *  ELSE. Cleared per-session only after an authoritative open; per-machine and in-memory by design. */
+    private var results = SessionResults()
+    private var resultsAccount: String? = null
+    private fun resultPositions(): SessionResults {
+        val account = paired.value?.accountId.takeUnless { demoMode.value }
+        if (account != resultsAccount) {
+            results = SessionResults(
+                account?.let { SecureStore.getString("session_results:$it") },
+                account?.let { SecureStore.getString("session_choices:$it") },
+                account?.let { SecureStore.getString("home_threads:$it") },
+            )
+            resultsAccount = account
+            if (account != null) {
+                results.migrate(decodeWorkingSet(SecureStore.getString(workingSetKey(account)!!)))
+                saveHome()
+            }
+        }
+        return results
+    }
+
+    internal val homeHistory: HomeHistory? get() = resultPositions().history.value
+    internal val homeSessions: Map<String, HomeSession> get() {
+        val state = resultPositions()
+        return state.history.value?.merge(state.home) ?: state.home
+    }
+
+    private fun resetHomeHistory(waitForDirectories: Boolean = false) {
+        val history = results.history
+        history.value = history.value?.restart(waitForDirectories)
+    }
+
+    internal fun loadHomeHistory() {
+        val state = resultPositions()
+        val frame = state.requestHistory(newPromptId()) ?: return
+        scope.launch {
+            send(frame)
+            delay(45_000)
+            // A transport failure may be swallowed by send(). Ignore superseded requests.
+            if (state.history.value?.pending == frame.requestId)
+                state.history.value = state.history.value?.receive(HomeHistoryPage(frame.requestId, failed = true))
+        }
+    }
+
+    private fun saveHome() {
+        resultsAccount?.let { account ->
+            results.homeChanges()?.let { SecureStore.putString("home_threads:$account", it) }
+        }
+    }
+
+    private fun directoryRequest() = ListDirectories(follow = resultPositions().follow())
+
+    internal fun toggleHomePin(key: String) {
+        val state = resultPositions()
+        val row = homeSessions[key] ?: return
+        val order = if (row.pin > 0) 0L else (state.home.values.maxOfOrNull { it.pin } ?: 0L) + 1
+        state.remember(row.copy(pin = order))
+        saveHome()
+    }
+
+    internal fun removeFromHome(key: String) {
+        val state = resultPositions()
+        val row = homeSessions[key] ?: return
+        // A poll can repeat this reply long after the process exits. Hide through the removal
+        // time as well, so a previously unseen, older snapshot cannot undo the gesture.
+        state.remember(row.copy(pin = 0, removedThrough = maxOf(row.at, epochMillis()), preview = null))
+        if (state.edit(key) { it.copy(later = null) }) saveChoices()
+        saveHome()
+    }
+
+    private fun noteHomeSend(convo: String) {
+        val at = epochMillis()
+        val state = resultPositions()
+        val id = sessionKey.value
+        if (id == null) {
+            // Lazy launch has no native identity until SessionLive. Never attach to another convo.
+            if (state.pendingSends.size >= 16) state.pendingSends.remove(state.pendingSends.keys.first())
+            state.pendingSends[convo] = at
+            return
+        }
+        state.track(workdir.value ?: return, sessionAgent.value ?: AgentKind.CLAUDE, id, chatTitle.value, sentAt = at)
+        saveHome()
+    }
+
+    internal val sessionChoices: Map<String, SessionChoice> get() = resultPositions().choices
+
+    private fun saveChoices() {
+        resultsAccount?.let { SecureStore.putString("session_choices:$it", encodeChoices(results.choices.toMap())) }
+    }
+
+    internal fun setSessionAlias(agent: AgentKind, id: String, alias: String?) {
+        if (resultPositions().edit(managedRowKeyOf(agent, id)) {
+                it.copy(alias = alias?.trim()?.takeIf(String::isNotEmpty))
+            }) saveChoices()
+    }
+
+    /** This is a local reminder only. It cannot resolve an approval or send a response. */
+    internal fun markReply(agent: AgentKind, id: String, readThrough: Long?, change: (SessionChoice) -> SessionChoice) {
+        val key = managedRowKeyOf(agent, id)
+        val positions = resultPositions()
+        if (!positions.edit(key, change)) return
+        if (readThrough != null) {
+            positions.seen(key, readThrough)
+            unseenSessions.value = unseenSessions.value - id
+            saveResults()
+        }
+        saveChoices()
+    }
+
+    private fun saveResults() {
+        resultsAccount?.let { account ->
+            results.changes()?.let { SecureStore.putString("session_results:$account", it) }
+        }
+    }
+
+    private fun noteProgress(id: String, agent: AgentKind?, progress: dev.ccpocket.protocol.SessionProgress?) {
+        if (progress == null) return
+        val visible = inForeground && id == openSessionId() && (agent == null || sessionAgent.value == null || agent == sessionAgent.value)
+        val key = managedRowKeyOf(agent, id)
+        val positions = resultPositions()
+        if (positions.clearSuperseded(key, progress)) saveChoices()
+        val unread = positions.observe(key, progress, visible)
+        if (unread && id !in unseenSessions.value) unseenSessions.value = unseenSessions.value + id
+    }
+
+    /** A tentative prompt belongs only to an open, idle session's most recent reply. */
+    fun possibleQuestion(s: dev.ccpocket.protocol.ActiveSession): Boolean {
+        val p = s.recentQuestion(epochMillis()) ?: return false
+        val key = managedRowKeyOf(s.agent, s.sessionId)
+        return sessionChoices[key]?.marked(p.at) != true && !resultPositions().hasSeen(key, p.at)
+    }
+
+    /** Actual results missed while away. Older daemons retain the in-memory work → idle fallback. */
     val unseenSessions = mutableStateOf<Set<String>>(emptySet())
 
     /** Session ids the LAST project list reported as actually working — the work→idle edge detector. */
@@ -956,15 +1088,13 @@ class PocketRepository(
      * daemon re-lists, a session is opened, or a turn finishes elsewhere.
      */
     fun workingSet(): SessionWorkingSet = buildWorkingSet(
-        running = runningSessions(directories.toList()),
+        running = runningSessions(directories.toList(), ::possibleQuestion),
         mru = workingSetMru.toList(),
         currentSessionId = openSessionId(),
         currentDirKey = workdir.value,
         currentTitle = chatTitle.value,
         unseen = unseenSessions.value,
-        // approvals stays empty by construction today: the daemon binds an ask to the connection that
-        // opened its conversation, so this client only ever holds the CURRENT session's ask (see
-        // fleetAttention). The seam is here for when asks go account-wide — no other change needed.
+        approvals = pendingApprovals.values.mapNotNullTo(mutableSetOf()) { it.sessionId },
     )
 
     /** Current work for display from the latest directory snapshot. This intentionally includes the
@@ -989,7 +1119,9 @@ class PocketRepository(
         markSeen: Boolean = true,
     ) {
         if (dirKey.isNullOrBlank() || sessionId.isNullOrBlank()) return
-        val known = workingSetMru.firstOrNull { it.sessionId == sessionId }
+        val known = workingSetMru.firstOrNull {
+            it.sessionId == sessionId && (agent == null || (it.agent ?: AgentKind.CLAUDE) == agent)
+        }
         val project = directories.firstOrNull { it.path == dirKey }?.name?.takeIf { it.isNotBlank() }
             ?: known?.project?.takeIf { it.isNotBlank() }
             ?: projectLabelOf(dirKey)
@@ -999,25 +1131,57 @@ class PocketRepository(
         // the demo walks fake projects — it may drive the switcher, but it must never write them into
         // the real store (same rule the rest of demo mode follows: no persistence, no network)
         if (!demoMode.value) workingSetKey()?.let { SecureStore.putString(it, encodeWorkingSet(workingSetMru.toList())) }
-        if (markSeen && sessionId in unseenSessions.value) unseenSessions.value = unseenSessions.value - sessionId
+        if (markSeen) {
+            val backend = entry.agent ?: AgentKind.CLAUDE
+            val summary = sessions.firstOrNull {
+                it.sessionId == sessionId && (it.agent ?: AgentKind.CLAUDE) == backend && sameDirPath(it.cwd, dirKey)
+            }
+            resultPositions().track(dirKey, backend, sessionId, title ?: summary?.title ?: known?.title, summary?.progress)
+            saveHome()
+            resultPositions().seen(managedRowKeyOf(agent ?: known?.agent, sessionId))
+            saveResults()
+            if (sessionId in unseenSessions.value) unseenSessions.value = unseenSessions.value - sessionId
+        }
     }
 
     /** Fold a fresh project list into the finished-while-away marks. Only daemon-reported work
      *  (`executing || busy`) participates; a merely live/idle process is not a running task. Marks are
      *  retained even for sessions never opened on this client so a later Sessions list can surface them.
-     *  The set is process-local and reset on disconnect, so this does not create a durable notification log. */
-    private fun noteWorkingSessions() {
+     *  A newer explicit transcript end also survives reconnect via SessionResults. */
+    private fun noteWorkingSessions(updates: List<dev.ccpocket.protocol.HomeUpdate>) {
         val observedRows = runningSessions(directories.toList())
         val nowRows = observedRows.filter { it.executing && it.workStateAuthoritative }
         val now = nowRows.map { it.sessionId }.toSet()
-        val settled = observedRows.filterTo(mutableListOf()) { !it.executing && it.workStateAuthoritative }
+        val settled = observedRows.filterTo(mutableListOf()) {
+            !it.executing && it.workStateAuthoritative && it.progress?.completed != false
+        }
             .mapTo(mutableSetOf()) { it.sessionId }
         val before = unseenSessions.value
+        val state = resultPositions()
+        for ((ref, progress) in updates) {
+            val row = state.home[managedRowKeyOf(ref.agent, ref.sessionId)] ?: continue
+            if (row.path != ref.workdir) continue
+            state.remember(row.update(progress))
+            noteProgress(row.id, row.agent, progress)
+        }
+        for (directory in directories) {
+            if (!directory.open && !directory.busy) continue
+            if (directory.activeSessions.isEmpty()) directory.activeSessionId?.let {
+                state.track(directory.path, AgentKind.CLAUDE, it, directory.activeSessionTitle)
+            }
+            for (s in directory.activeSessions) {
+                state.track(directory.path, s.agent, s.sessionId, s.title, s.progress)
+                noteProgress(s.sessionId, s.agent, s.progress)
+            }
+        }
+        saveHome()
+        saveResults()
         val marked = markFinishedAway(lastWorkingSessions, settled, openSessionId(), unseenSessions.value)
-        if (marked != before) unseenSessions.value = marked
+        if (marked != unseenSessions.value) unseenSessions.value = marked
         val newlyFinished = marked - before
         val listedDir = sessionsDir.value
-        if (listedDir != null && newlyFinished.any { sameDirPath(lastWorkingDirectories[it], listedDir) }) {
+        if (listedDir != null && newlyFinished.isNotEmpty() && (newlyFinished.any { sameDirPath(lastWorkingDirectories[it], listedDir) } ||
+                observedRows.any { it.sessionId in newlyFinished && sameDirPath(it.dirKey, listedDir) })) {
             // A session started on another client may not exist in our stale Sessions snapshot yet.
             // Refresh exactly on a completion edge so its NEW_RESULT row becomes renderable immediately.
             scope.launch { runCatching { send(ListSessions(listedDir)) } }
@@ -1501,6 +1665,7 @@ class PocketRepository(
     private var openGen = 0                                  // generation counter matching each openSession call to its own safety-net timer
     private var openDispatchedGen = 0                        // current generation has reached its OpenSession send (#235 identity handoff)
     private val appIsForeground = mutableStateOf(true)
+    val inForeground: Boolean get() = appIsForeground.value
     private var connectionRecovery: ProductOutcome? = null
     private var connectionDiagnostic: OperationTrace? = null
     private var connectionDiagnosticEnded = false
@@ -2376,7 +2541,8 @@ class PocketRepository(
         presenceProbeJob?.cancel()
         val seenRev = directoriesRev
         presenceProbeJob = scope.launch {
-            send(ListDirectories())
+            resetHomeHistory(waitForDirectories = true)
+            send(directoryRequest())
             restoreAfterReconnect()
             delay(presenceProbeMs)
             if (sessionActive.value && directoriesRev == seenRev) launchTransport(reconnect = true, force = true)
@@ -2861,9 +3027,10 @@ class PocketRepository(
         // During retirement directAttemptInFlight is still false: enqueueing here used to strand the
         // reattach frames in the relay outbox even when the new direct connection succeeded (#404).
         fun queueInitialFrames() {
+            resetHomeHistory(waitForDirectories = true)
             scope.launch {
                 send(clientCaps())
-                send(ListDirectories())
+                send(directoryRequest())
                 send(ListPendingApprovals)
                 if (reconnect) restoreAfterReconnect()
             }
@@ -3060,6 +3227,8 @@ class PocketRepository(
             // `connected` may be a lie after a background suspension (the heartbeat was frozen; the TCP died
             // silently). Exercise a WRITE right now: healthy link → this merely refreshes the stale project
             // list; wedged link → the bounded send trips DeadLink in ≤10s instead of ~25s of fake Ready.
+            // Keep the scroll position and the page cursor while reading older conversations.
+            if (homeHistory?.rows?.size?.let { it <= dev.ccpocket.protocol.HOME_HISTORY_PAGE_SIZE } == true) resetHomeHistory(waitForDirectories = true)
             refreshDirectoriesSilently()
             pinLink.onForeground() // #362: re-fetch heals a missed pin push; a blocked outbox may try again
             if (transportName() == "relay") repath.request(RepathTrigger.Foreground) // #404
@@ -3254,6 +3423,7 @@ class PocketRepository(
         // #165/#239: the work→idle detector is per-MACHINE state. Carrying this machine's ids into the
         // next one's first project list would mark every one of them "finished while you were away".
         lastWorkingSessions = emptySet(); lastWorkingDirectories = emptyMap(); unseenSessions.value = emptySet()
+        resultsAccount = null; results = SessionResults()
         directories.clear(); sessions.clear(); transcript.clearMessages(); pendingImages.clear(); clearFileUploads(); clearBackgroundJobs()
         resetHistoryPaging() // #147: the transcript left with messages — so must its cursor
         // …and the recently left sessions with it: every way off this computer comes through here (exit, unpair,
@@ -3648,7 +3818,7 @@ class PocketRepository(
 
     /** What this build declares to the daemon. One definition, because it is sent from two places. */
     private fun clientCaps() =
-        ClientCaps(supportsAgents = listOf(AGENT_WIRE_OPENCODE, AGENT_WIRE_KIMI, AGENT_WIRE_ZCODE, AGENT_WIRE_DSH), supportsApprovalV2 = true, supportsDiagnostics = true, supportsProjectPins = true, supportsManagedSessions = true, supportsToolOutcomes = true, maxFrameBytes = dev.ccpocket.app.net.RelayE2EConnection.MAX_FRAME_BYTES, supportsVoiceMemo = true, supportsSessionObservationV1 = true,
+        ClientCaps(supportsAgents = listOf(AGENT_WIRE_OPENCODE, AGENT_WIRE_KIMI, AGENT_WIRE_ZCODE, AGENT_WIRE_DSH), supportsApprovalV2 = true, supportsDiagnostics = true, supportsProjectPins = true, supportsManagedSessions = true, supportsToolOutcomes = true, maxFrameBytes = dev.ccpocket.app.net.RelayE2EConnection.MAX_FRAME_BYTES, supportsVoiceMemo = true, supportsSessionObservationV1 = true, supportsSessionProgress = true,
             // lean history (SLOW-LINK-RESILIENCE §6): both are promises about what the chat UI does, so they
             // follow the UI that is running — see [leanHistory]
             supportsImagePreviews = leanHistory, supportsShortHistoryWindow = leanHistory,
@@ -4020,9 +4190,15 @@ class PocketRepository(
         // have — including the machine-wide bookkeeping (approvals inbox, quota) that is not per-chat.
         sidePanes.route(f)
         when (f) {
+            is HomeHistoryPage -> {
+                val history = resultPositions().history
+                history.value = history.value?.receive(f)
+            }
             is Directories -> {
+                val history = resultPositions().history
+                history.value = if (f.homeHistoryAvailable) history.value?.copy(awaitingDirectories = false) ?: HomeHistory() else null
                 replace(directories, f.entries); refreshing.value = false
-                noteWorkingSessions() // #165: a session that stopped working while you were elsewhere earns a dot
+                noteWorkingSessions(f.updates) // #165: a session that stopped working while you were elsewhere earns a dot
                 if (!demoMode.value) pinLink.onDirectories(f.entries.map { it.path }) // #362: proves legacy fallback paths
                 directoriesRev++ // the #145 presence probe checks this to prove the computer answered
                 directoriesLoaded.value = true; daemonOffline = false; listWaitJob?.cancel() // a reply proves the computer is online
@@ -4431,6 +4607,12 @@ class PocketRepository(
                 // #165: daemon-authoritative identity for the working set (a fork/lock-heal corrected the id
                 // we opened with, so this — not the optimistic resumeId — is what the switcher remembers)
                 rememberOpenedSession(f.workdir, f.sessionId, chatTitle.value, sessionAgent.value)
+                f.sessionId?.let { sid ->
+                    resultPositions().pendingSends.remove(f.convoId)?.let { sent ->
+                        resultPositions().track(f.workdir, sessionAgent.value ?: AgentKind.CLAUDE, sid, chatTitle.value, sentAt = sent)
+                        saveHome()
+                    }
+                }
                 // Metadata survives replay independently of prompt receipts and model output.
                 transcript.setSessionNotice(f.notice)
                 // SessionGone recovery: the reopen landed — resend the prompt that hit the dead convo. Single
@@ -4585,11 +4767,16 @@ class PocketRepository(
                         limitOffer.value = LimitOffer(f.convoId, sessionKey.value ?: currentSessionId, workdir.value ?: "", it)
                     }
                 }
+                // Resolve the streamed fallback before appending the boundary. A silent turn
+                // must not borrow a previous reply for the home row or completion banner.
+                val streamed = if (turnWasLive) (messages.lastOrNull {
+                    it is ChatItem.Assistant || it is ChatItem.User || it is ChatItem.TurnEnded
+                } as? ChatItem.Assistant)?.text else null
+                val reply = f.finalText?.takeIf { it.isNotBlank() } ?: streamed
                 if (turnWasLive) {
                     if (f.error == null) messages.add(ChatItem.TurnEnded(turnStartMark?.elapsedNow()?.inWholeSeconds?.toInt()))
                     turnStartMark = null
-                    val preview = f.error ?: (messages.lastOrNull { it is ChatItem.Assistant } as? ChatItem.Assistant)
-                        ?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(140)
+                    val preview = f.error ?: reply?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(140)
                     onTurnFinished?.invoke(
                         chatTitle.value ?: workdir.value?.substringAfterLast('/') ?: "Pairlet",
                         preview,
@@ -4599,10 +4786,21 @@ class PocketRepository(
                 // the listed snapshot said `live` at listing time — correct it locally so sidebar/list
                 // dots stop pulsing the moment the turn ends instead of waiting for a manual re-list
                 sessionKey.value?.let { sid ->
+                    val ended = f.endedAt ?: epochMillis().takeIf { turnWasLive }
+                    if (ended != null && f.error == null) {
+                        val text = reply.orEmpty().trim().take(120).trimEnd { it.isHighSurrogate() }
+                        resultPositions().track(workdir.value.orEmpty(), sessionAgent.value ?: AgentKind.CLAUDE,
+                            sid, chatTitle.value, SessionProgress(text, ended, completed = true))
+                        saveHome()
+                    }
                     // #239: this TurnDone was delivered while the session was on screen, so it is already
                     // seen. If the user backs out before the next directory poll, do not reinterpret the
                     // delayed executing→idle snapshot as a result completed while away. Real background
                     // work will re-enter the baseline on that poll and can still finish unseen later.
+                    f.endedAt?.let {
+                        resultPositions().seen(managedRowKeyOf(sessionAgent.value, sid), it)
+                        saveResults()
+                    }
                     if (backgroundJobs.none { it.status == JobStatus.RUNNING }) noteCurrentSettledSeen(sid)
                     val i = sessions.indexOfFirst { it.sessionId == sid }
                     if (i >= 0 && sessions[i].live) sessions[i] = sessions[i].copy(live = false)
@@ -4971,7 +5169,10 @@ class PocketRepository(
     private fun finishThinking() = transcript.finishThinking()
 
     /** Pull-to-refresh the project list (re-scans the daemon's directories + live state). */
-    fun refreshDirectories() = refreshWithSpinner(refreshing, ListDirectories())
+    fun refreshDirectories() {
+        resetHomeHistory(waitForDirectories = true)
+        refreshWithSpinner(refreshing, directoryRequest())
+    }
 
     /** One-shot list refresh behind a pull-to-refresh spinner: the frame handler clears [flag] when the
      *  reply lands; a safety window clears it even if no reply ever does (send() swallows transport
@@ -4982,7 +5183,7 @@ class PocketRepository(
     }
 
     /** Keep the open-project list fresh without the pull-to-refresh spinner (the daemon list is pull-only). */
-    fun refreshDirectoriesSilently() = scope.launch { runCatching { send(ListDirectories()) } }
+    fun refreshDirectoriesSilently() = scope.launch { runCatching { send(directoryRequest()) } }
 
     /** The daemon host's Claude CLI login (Settings ▸ Account) — the latest [AuthState] push wins;
      *  the client never builds its own login state machine. Null until first fetched (or the daemon
@@ -6270,6 +6471,15 @@ class PocketRepository(
             legacySessions, managed, if (capable) daemonManagedAgents.value else emptySet(), dir,
             awaitingFirstRead = awaiting, keepFromDaemon = keep,
         )
+        for (row in merged.rows.take(100)) {
+            if (row.observation?.readOnly != true) {
+                noteProgress(row.sessionId, row.agent, row.progress)
+                resultPositions().track(dir, row.agent ?: AgentKind.CLAUDE, row.sessionId, row.title,
+                    row.progress, allowNew = false)
+            }
+        }
+        saveHome()
+        saveResults()
         replace(sessions, merged.rows)
         managedList.value = managed
         managedMissing.value = merged.missing
@@ -6478,6 +6688,7 @@ class PocketRepository(
             if (p.gen != managedGen) return
             p.reply.complete(f)
             // a durable change to the listed project: re-read its whole list (one project-wide order, all pages)
+            if (p.mutation && f.error == null) resetHomeHistory()
             if (p.mutation && f.error == null && sessionsDir.value?.let { dev.ccpocket.app.ui.sameDirPath(it, p.workdir) } == true) {
                 refreshManagedList(p.workdir)
             }
@@ -6519,7 +6730,10 @@ class PocketRepository(
         title: String = "",
         running: Boolean = false,
     ) {
-        scope.launch { runCatching { send(SetSessionArchived(wd, sessionId, archived, fromArchiveView)) } }
+        scope.launch {
+            runCatching { send(SetSessionArchived(wd, sessionId, archived, fromArchiveView)) }
+            resetHomeHistory()
+        }
         if (fromArchiveView) listArchivedSessions() // frames are ordered: the mutation lands before the list
         archiveToast.value = ArchiveToast(wd, sessionId, title, archived, running, epochMillis()).also { archiveTarget = it }
     }
@@ -7251,6 +7465,7 @@ class PocketRepository(
             // so without this it would sit in the switcher under its bare project name forever (#165)
             rememberOpenedSession(workdir.value, sessionKey.value, chatTitle.value, sessionAgent.value)
         }
+        noteHomeSend(c)
         if (includeAttachments) {
             pendingImages.clear()
             pendingFiles.clear() // landed refs consumed; failed leftovers clear with the send
@@ -9211,7 +9426,7 @@ class PocketRepository(
             put(NonSessionRequest.CHANGED_FILES, ListSessionFiles::class)
             put(NonSessionRequest.FILE, ReadFile::class, ReadFileDiff::class, ExportFile::class)
             put(
-                NonSessionRequest.OTHER, ListDirectories::class, ListSessions::class, ListManagedSessions::class,
+                NonSessionRequest.OTHER, ListDirectories::class, ListHomeHistory::class, ListSessions::class, ListManagedSessions::class,
                 ListArchivedSessions::class, ListPathEntries::class, FetchModels::class, FetchAuthStatus::class,
                 FetchPresets::class, SetPushPrefs::class, SetApprovalPrefs::class,
             )

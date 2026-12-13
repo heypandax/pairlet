@@ -32,6 +32,7 @@ class DirectoryService(
     // issue #290 test seam: tests create their fixture workdirs UNDER the real system temp, so they pin
     // this to emptyList() to opt out of the noise filter; production uses the machine's temp roots.
     private val tempNoiseRoots: List<String>? = null,
+    private val claudeStarted: (Long) -> java.time.Instant? = ClaudeSessionProcesses::claudeStart,
 ) {
     private val recents = LinkedHashSet<String>()
 
@@ -83,6 +84,7 @@ class DirectoryService(
         includeKimi: Boolean = true,
         includeZcode: Boolean = true,
         includeDsh: Boolean = true,
+        includeProgress: Boolean = false,
     ): List<DirectoryEntry> {
         // canonical-keyed so ANY spelling mismatch (tilde, symlink, separators) between OpenSession's
         // workdir and a transcript's recorded cwd still matches
@@ -117,7 +119,8 @@ class DirectoryService(
                     // and it has no title to offer. Null, not "": ActiveSession.title is the app's "no
                     // title known" signal, and an empty string would render as an empty row label.
                     title = session.title.takeIf { it.isNotBlank() },
-                    executing = session.live,
+                    executing = session.live && (!includeProgress || session.progress?.completed != true),
+                    progress = session.progress.takeIf { includeProgress },
                     gitBranch = session.gitBranch,
                     agent = AgentKind.CODEX,
                 )
@@ -131,10 +134,14 @@ class DirectoryService(
             // whole and discarded the duplicate probe row, so tapping a live Codex project opened the
             // correct session with a null title and the phone rendered its generic "Chat" fallback.
             val authoritative = daemonLive[key].orEmpty().map { live ->
-                val transcript = externalById[live.sessionId]
+                val sibling = if (includeProgress && live.agent == AgentKind.CODEX && live.sessionId !in externalById) {
+                    runCatching { dev.ccpocket.daemon.codex.CodexTranscriptScanner.activeSibling(live.sessionId, key) }.getOrNull()
+                } else null
+                val transcript = externalById[live.sessionId]?.takeIf { it.agent == live.agent }
                 live.copy(
-                    title = live.title ?: transcript?.title,
+                    title = live.title ?: transcript?.title ?: sibling?.title?.takeIf { it.isNotBlank() },
                     gitBranch = live.gitBranch ?: transcript?.gitBranch,
+                    progress = transcript?.progress ?: sibling?.progress,
                 )
             }
             (authoritative + external.filterNot { probe -> authoritative.any { it.sessionId == probe.sessionId } })
@@ -144,7 +151,7 @@ class DirectoryService(
         // sources may retain a symlink spelling. Busy is project identity, so normalize it at the same merge
         // boundary as live sessions; otherwise ActiveSession.busy=true can coexist with a false project scalar.
         val busyNorm = busyCwds.mapTo(HashSet()) { ProjectPaths.canonicalKey(it) }
-        val claude = claudeDirectories(busyNorm, liveNorm)
+        val claude = claudeDirectories(busyNorm, liveNorm, includeProgress)
         // issue #290: programmatic one-shot sessions (a dsh plugin driving OpenCode per image, …) leave
         // dozens of throwaway cwds under the system temp dir and drown the project list. Hide temp rows
         // unless something keeps them relevant — a live/busy conversation, or the user having opened the
@@ -231,7 +238,7 @@ class DirectoryService(
 
     /** Directories with Claude history, newest-first, deduped per cwd. [liveNorm] = daemon conversations
      *  keyed by [ProjectPaths.canonicalKey] (from [listDirectories]). */
-    private fun claudeDirectories(busyCwds: Set<String>, liveNorm: Map<String, List<ActiveSession>>): List<DirectoryEntry> {
+    private fun claudeDirectories(busyCwds: Set<String>, liveNorm: Map<String, List<ActiveSession>>, includeProgress: Boolean): List<DirectoryEntry> {
         val projects = projectsRoot()
         if (!projects.isDirectory()) return emptyList()
         val dirs = Files.newDirectoryStream(projects).use { it.toList() }.filter { it.isDirectory() }
@@ -242,6 +249,8 @@ class DirectoryService(
         // same canonical identity the cross-backend merge uses, or a real terminal Claude can disappear
         // from the Active section solely because it was launched through a symlink.
         val liveCwdKeys = liveClaudeCwds().mapTo(HashSet()) { ProjectPaths.canonicalKey(it) }
+        val processes = if (includeProgress) ClaudeSessionProcesses.read(projects.resolveSibling("sessions"), claudeStarted)
+            .groupBy { ProjectPaths.canonicalKey(it.cwd) } else emptyMap()
         return dirs.mapNotNull { dir -> scanProject(dir) }
             .map { (cwd, mtime, newest) ->
                 val osOpen = ProjectPaths.canonicalKey(cwd) in liveCwdKeys
@@ -249,37 +258,48 @@ class DirectoryService(
                 // below can't see turn boundaries, which kept "running" on for ~30s after a turn finished.
                 // Claude ones get their title/branch from their own transcript; Codex rollouts live outside
                 // ~/.claude/projects, so those rows fall back to the client's generic label.
-                val daemonLive = liveNorm[ProjectPaths.canonicalKey(cwd)].orEmpty().map { s ->
-                    if (s.agent == AgentKind.CLAUDE) {
-                        val sum = runCatching { TranscriptScanner.summarize(newest.resolveSibling("${s.sessionId}.jsonl")) }.getOrNull()
-                        s.copy(title = sum?.title, gitBranch = sum?.gitBranch)
-                    } else s
+                val key = ProjectPaths.canonicalKey(cwd)
+                val registrations = processes[key].orEmpty().groupBy { it.id }
+                val owned = liveNorm[key].orEmpty()
+                val known = owned.filter { it.agent == AgentKind.CLAUDE }.mapTo(hashSetOf()) { it.sessionId }
+                val exact = owned.distinctBy { it.agent to it.sessionId } + registrations.filterKeys { it !in known }.map { (id, entries) ->
+                    ActiveSession(id, executing = entries.any { it.busy })
                 }
-                // a claude OUTSIDE the daemon (terminal): only the newest transcript can identify it — the
-                // legacy single-active heuristic, kept as a fallback when the daemon doesn't own that session.
-                // The filename-stem check skips the summarize entirely in the common case (the newest
-                // transcript IS a daemon session), which would otherwise re-parse a growing file per call.
-                // "Newest" is by CONVERSATION activity, not mtime: an idle terminal Claude keeps appending
-                // bookkeeping to old transcripts (TranscriptScanner.Activity), which made a 3-day-old finished
-                // session this project's running row. Only a live dir pays for the few tail reads.
-                val candidate = if (osOpen) externalCandidate(newest.parent, newest, mtime) else null
-                val candidateSid = candidate?.first?.fileName?.toString()?.removeSuffix(".jsonl")
-                val external = if (candidate != null && daemonLive.none { it.sessionId == candidateSid }) {
-                    val file = candidate.first
+                val mapped = exact.mapNotNull { s ->
+                    if (s.agent != AgentKind.CLAUDE) return@mapNotNull s
+                    val file = newest.resolveSibling("${s.sessionId}.jsonl")
+                    val children = linkedSetOf<String>()
                     var ended = false
-                    runCatching { TranscriptScanner.summarize(file) { ended = it } }.getOrNull()
-                        ?.takeIf { s -> daemonLive.none { it.sessionId == s.sessionId } }
+                    val sum = runCatching { TranscriptScanner.summarizeActive(file, children) { ended = it } }.getOrNull()
+                    if (sum == null && s.sessionId !in known) return@mapNotNull null
+                    val child = includeProgress && ClaudeSessionProcesses.childActive(file, children, now)
+                    // A stale SDK busy flag can outlive end_turn. The daemon's own lifecycle always wins.
+                    val executing = if (s.sessionId in known) s.executing else
+                        s.executing && !ended && sum?.progress?.completed != true && now - (sum?.progress?.at ?: sum?.lastModified ?: 0) in 0..600_000
+                    s.copy(
+                        title = sum?.title ?: s.title, gitBranch = sum?.gitBranch ?: s.gitBranch,
+                        executing = executing, childActive = child,
+                        progress = sum?.progress.takeIf { includeProgress },
+                        processCount = registrations[s.sessionId]?.size ?: 1,
+                    )
+                }
+                // Older CLIs: use conversation activity (not bookkeeping writes) only when
+                // no verified process identified the external session.
+                val candidate = if (osOpen && registrations.isEmpty()) externalCandidate(newest.parent, newest, mtime) else null
+                val external = if (candidate != null && candidate.first.fileName.toString().removeSuffix(".jsonl") !in known) {
+                    var ended = false
+                    runCatching { TranscriptScanner.summarizeActive(candidate.first) { ended = it } }.getOrNull()
+                        ?.takeIf { it.sessionId !in known }
                         ?.let {
                             ActiveSession(
-                                it.sessionId,
-                                it.title,
+                                it.sessionId, it.title,
                                 executing = !ended && now - it.lastModified < ACTIVE_WINDOW_MS,
-                                gitBranch = it.gitBranch,
+                                gitBranch = it.gitBranch, progress = it.progress.takeIf { includeProgress },
                                 executingAuthoritative = false,
                             )
                         }
                 } else null
-                val active = (daemonLive + listOfNotNull(external)).sortedByDescending { it.executing }
+                val active = (mapped + listOfNotNull(external)).sortedByDescending { it.executing || it.childActive }
                 val first = active.firstOrNull()
                 DirectoryEntry(
                     path = cwd,
@@ -288,8 +308,8 @@ class DirectoryService(
                     hasSessions = true,
                     recent = cwd in recents,
                     lastModified = mtime,
-                    open = osOpen || daemonLive.isNotEmpty(),
-                    executing = active.any { it.executing },
+                    open = osOpen || active.isNotEmpty(),
+                    executing = active.any { it.executing || it.childActive },
                     busy = ProjectPaths.canonicalKey(cwd) in busyCwds,
                     activeSessionId = first?.sessionId,
                     activeSessionTitle = first?.title,

@@ -54,6 +54,10 @@ import dev.ccpocket.app.resources.ses_conn_online
 import dev.ccpocket.app.resources.ses_empty_sub
 import dev.ccpocket.app.resources.ses_empty_title
 import dev.ccpocket.app.resources.ses_messages
+import dev.ccpocket.app.resources.ses_question_hint
+import dev.ccpocket.app.resources.ses_processes
+import dev.ccpocket.app.resources.ses_child
+import dev.ccpocket.app.resources.switcher_open_idle
 import dev.ccpocket.app.resources.sessions_title
 import dev.ccpocket.app.theme.Metric
 import dev.ccpocket.app.theme.Tok
@@ -203,10 +207,11 @@ fun SessionListRow(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    s.title, color = Tok.tx, style = TypeRole.rowTitle,
+                    row.tag?.let { "#$it · ${s.title}" } ?: s.title, color = Tok.tx, style = TypeRole.rowTitle,
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
-                s.distinctPreview()?.let {
+                val progress = listOfNotNull(row.active?.progress, s.progress).maxByOrNull { it.at }
+                (progress?.text?.takeIf { it.isNotBlank() && it != s.title } ?: s.distinctPreview())?.let {
                     Text(
                         it, color = Tok.tx2, style = TypeRole.preview,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp),
@@ -361,12 +366,20 @@ private fun sessionMetaLine(row: SessionRowUi): String {
                 dev.ccpocket.protocol.ObservedFreshness.normalize(p.freshness) == dev.ccpocket.protocol.ObservedFreshness.STALE &&
                     (row.state == SurfaceState.RUNNING || row.state == SurfaceState.WAITING_EXTERNAL || row.state == SurfaceState.UNKNOWN)
             } == true
-            add(if (stale) "${stringResource(Res.string.obs_last_recorded)}: ${stateLabel(row.state)}" else stateLabel(row.state))
+            add(when {
+                stale -> "${stringResource(Res.string.obs_last_recorded)}: ${stateLabel(row.state)}"
+                row.possibleQuestion -> stringResource(Res.string.ses_question_hint)
+                row.active?.childActive == true -> stringResource(Res.string.ses_child)
+                row.active != null && row.state == SurfaceState.COMPLETE -> stringResource(Res.string.switcher_open_idle)
+                else -> stateLabel(row.state)
+            })
         }
         if (observation != null) add(stringResource(if (observation.binding != null) Res.string.obs_dot_short else Res.string.observe_readonly_short))
         add(agentName(s.agent ?: AgentKind.CLAUDE))
+        row.active?.processCount?.takeIf { it > 1 }?.let { add(stringResource(Res.string.ses_processes, it)) }
         s.gitBranch?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (s.lastModified > 0L) add(relativeTime(s.lastModified))
+        val at = maxOf(s.progress?.at ?: 0, row.active?.progress?.at ?: 0).takeIf { it > 0 } ?: s.lastModified
+        if (at > 0L) add(relativeTime(at))
         if (s.messageCount > 0) add(stringResource(Res.string.ses_messages, s.messageCount))
     }
     return parts.joinToString(" · ")

@@ -1,5 +1,8 @@
 package dev.ccpocket.app.ui.session
 
+import dev.ccpocket.app.data.focusSection
+import dev.ccpocket.app.data.managedRowKey
+import dev.ccpocket.protocol.ActiveSession
 import dev.ccpocket.protocol.ObservedProgress
 import dev.ccpocket.protocol.ObservedStates
 import dev.ccpocket.protocol.SessionSummary
@@ -19,9 +22,8 @@ import dev.ccpocket.protocol.SessionSummary
  * The one state a session may claim. Declaration order IS the priority order
  * (Proofs · "Approval required › Answer required › Failure › Running › New result › Complete").
  *
- * [FAILURE] has no authoritative source in `SessionSummary` yet. [NEW_RESULT] is narrower: it is selected
- * only when this client observed a known-running session become settled while the user was elsewhere. It
- * is never guessed from timestamps, prompt text, model or transcript content.
+ * [NEW_RESULT] comes from an explicit turn end beyond the local read position or an authoritative
+ * work-to-idle transition. Tentative questions affect list placement only, never [SurfaceState.action].
  */
 enum class SurfaceState {
     APPROVAL, ANSWER, FAILURE, RUNNING, NEW_RESULT, COMPLETE,
@@ -93,9 +95,19 @@ val SurfaceState.pinsToActive: Boolean get() = this != SurfaceState.COMPLETE && 
 data class SessionAttention(val sessionId: String?, val workdir: String?, val isQuestion: Boolean)
 
 /** A session plus the single state it is allowed to claim. */
-data class SessionRowUi(val session: SessionSummary, val state: SurfaceState) {
-    val mark: StateMark get() = state.mark
-    val tone: StateTone get() = state.tone
+data class SessionRowUi(
+    val session: SessionSummary,
+    val state: SurfaceState,
+    val active: ActiveSession? = null,
+    val possibleQuestion: Boolean = false,
+    val tag: String? = null,
+) {
+    val section get() = focusSection(
+        action != null || state == SurfaceState.FAILURE || state == SurfaceState.WAITING_EXTERNAL,
+        possibleQuestion, state == SurfaceState.RUNNING, state == SurfaceState.NEW_RESULT,
+    )
+    val mark: StateMark get() = if (possibleQuestion) StateMark.DIAMOND else state.mark
+    val tone: StateTone get() = if (possibleQuestion) StateTone.ATTENTION else state.tone
     val action: StateAction? get() = state.action
 }
 
@@ -111,10 +123,13 @@ data class SessionSplit(val active: List<SessionRowUi>, val recent: List<Session
  *
  * A session with both kinds pending resolves to the approval — the security gate outranks the question.
  */
-fun attentionFor(summary: SessionSummary, attention: List<SessionAttention>): SessionAttention? {
+fun attentionFor(summary: SessionSummary, attention: List<SessionAttention>): SessionAttention? =
+    attentionFor(summary.sessionId, summary.cwd, attention)
+
+internal fun attentionFor(sessionId: String, cwd: String, attention: List<SessionAttention>): SessionAttention? {
     val mine = attention.filter {
-        !it.sessionId.isNullOrBlank() && it.sessionId == summary.sessionId &&
-            !it.workdir.isNullOrBlank() && it.workdir == summary.cwd
+        !it.sessionId.isNullOrBlank() && it.sessionId == sessionId &&
+            !it.workdir.isNullOrBlank() && it.workdir == cwd
     }
     return mine.firstOrNull { !it.isQuestion } ?: mine.firstOrNull()
 }
@@ -123,9 +138,7 @@ fun attentionFor(summary: SessionSummary, attention: List<SessionAttention>): Se
  * Select the ONE state [summary] may claim.
  *
  * [failed] remains a degradation seam because `SessionSummary` carries no authoritative failure field.
- * [newResult] may be true only when the repository's working-set tracker observed a running-to-settled
- * transition while this session was not open. Neither state is inferred from `lastModified`, prompt text,
- * model or transcript content — a stale row is a row we know nothing new about, not a failure or result.
+ * The repository supplies [newResult]. Neither modified times nor wording determine completion.
  */
 fun sessionState(
     summary: SessionSummary,
@@ -144,7 +157,7 @@ fun sessionState(
     currentlyWorking == true -> SurfaceState.RUNNING
     newResult == true -> SurfaceState.NEW_RESULT
     currentlyWorking == false -> SurfaceState.COMPLETE
-    summary.live || summary.busy -> SurfaceState.RUNNING
+    summary.busy || (summary.live && summary.progress?.completed != true) -> SurfaceState.RUNNING
     else -> SurfaceState.COMPLETE
 }
 
@@ -172,21 +185,28 @@ fun sessionRows(
     attention: List<SessionAttention>,
     newResults: Set<String> = emptySet(),
     currentlyWorking: Set<String>? = null,
-): List<SessionRowUi> = sessions.map {
-    SessionRowUi(
-        it,
-        sessionState(
-            it,
-            attentionFor(it, attention),
-            newResult = it.sessionId in newResults,
-            currentlyWorking = currentlyWorking?.let { work -> it.sessionId in work },
-        ),
-    )
+    live: Map<String, ActiveSession> = emptyMap(),
+    possible: (ActiveSession) -> Boolean = { false },
+): List<SessionRowUi> {
+    val tags = duplicateTags(sessions.map { it.managedRowKey() to it.title })
+    return sessions.map { summary ->
+        val key = summary.managedRowKey()
+        val active = live[key]?.takeUnless { summary.observation?.readOnly == true }
+        val state = sessionState(
+            summary, attentionFor(summary, attention),
+            newResult = summary.sessionId in newResults,
+            currentlyWorking = active?.let { it.executing || it.busy || it.childActive }
+                ?: currentlyWorking?.let { summary.sessionId in it },
+        )
+        val hint = active != null && (state == SurfaceState.COMPLETE || state == SurfaceState.NEW_RESULT) &&
+            (active.progress?.at ?: 0) >= (summary.progress?.at ?: 0) && possible(active)
+        SessionRowUi(summary, state, active, hint, tags[key])
+    }
 }
 
 /** Split classified rows into the Active and Recent halves, each keeping its incoming order. */
 fun splitSessions(rows: List<SessionRowUi>): SessionSplit =
     SessionSplit(
-        active = rows.filter { it.state.pinsToActive },
-        recent = rows.filterNot { it.state.pinsToActive },
+        active = rows.filter { it.state.pinsToActive || it.possibleQuestion },
+        recent = rows.filterNot { it.state.pinsToActive || it.possibleQuestion },
     )
