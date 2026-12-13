@@ -12,6 +12,7 @@ fun focusLabel(section: FocusSection): String = stringResource(
         FocusSection.POSSIBLE -> Res.string.ses_possible
         FocusSection.WORKING -> Res.string.st_running
         FocusSection.RESULT -> Res.string.st_new_result
+        FocusSection.LATER -> Res.string.ses_later
         FocusSection.OPEN -> Res.string.ses_other_open
     },
 )

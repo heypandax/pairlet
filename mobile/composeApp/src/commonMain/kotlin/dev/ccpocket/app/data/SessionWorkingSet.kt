@@ -72,8 +72,15 @@ data class SessionSwitcherItem(
     val section get() = focusSection(pending, possibleQuestion, executing, unseen)
 }
 
+/** A question can still be outstanding after its reply was read. Surfaces choose whether to
+ * show seen questions, but all expire and disarm on new activity in exactly the same way. */
+internal fun ActiveSession.recentQuestion(now: Long): SessionProgress? = progress?.takeIf {
+    !executing && !busy && !childActive && it.completed && it.possibleQuestion &&
+        now - it.at in -60_000..86_400_000 && hasQuestionEvidence(it.text)
+}
+
 /** Display priority only. POSSIBLE never enters the approval queue. */
-enum class FocusSection { PENDING, POSSIBLE, WORKING, RESULT, OPEN }
+enum class FocusSection { PENDING, POSSIBLE, WORKING, RESULT, LATER, OPEN }
 
 fun focusSection(pending: Boolean, possible: Boolean, working: Boolean, unseen: Boolean) = when {
     pending -> FocusSection.PENDING

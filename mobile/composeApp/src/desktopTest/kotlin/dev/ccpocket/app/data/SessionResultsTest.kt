@@ -5,6 +5,7 @@ import dev.ccpocket.app.ui.session.duplicateTags
 import dev.ccpocket.app.ui.session.sessionRows
 import dev.ccpocket.app.ui.session.splitSessions
 import dev.ccpocket.protocol.ActiveSession
+import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.SessionProgress
 import dev.ccpocket.protocol.SessionSummary
 import kotlin.test.Test
@@ -63,5 +64,25 @@ class SessionResultsTest {
         val tags = duplicateTags(rows)
         assertEquals(tags, duplicateTags(rows.reversed()))
         assertEquals(setOf("a1234", "b1234"), tags.values.toSet())
+    }
+
+    @Test fun localDecisionsSurviveReopeningWithoutStoringTheTranscript() {
+        val results = SessionResults("bad", "bad")
+        assertTrue(results.choices.isEmpty())
+        val bookmark = LaterBookmark("/sample", AgentKind.CODEX, "id", "title", 5)
+        val key = managedRowKeyOf(bookmark.agent, bookmark.id)
+        val choice = SessionChoice("Name", dismissedAt = 10, later = bookmark)
+        results.observe(key, initial, false)
+        assertTrue(results.edit(key) { choice })
+        val encoded = encodeChoices(results.choices.toMap())
+        assertFalse(initial.text in encoded)
+        val restored = SessionResults(results.changes(), encoded)
+        assertEquals(choice, restored.choices[key])
+        assertFalse(restored.clearSuperseded(key, initial.copy(at = 9)))
+        assertFalse(restored.clearSuperseded(key, initial.copy(at = 11, completed = false)))
+        assertTrue(restored.clearSuperseded(key, initial.copy(at = 12)))
+        assertEquals(choice.copy(dismissedAt = null), restored.choices[key])
+        assertTrue(restored.edit(key) { SessionChoice() })
+        assertTrue(restored.choices.isEmpty())
     }
 }

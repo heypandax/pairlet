@@ -13,6 +13,9 @@ import dev.ccpocket.daemon.transcribe.TranscribeService
 import dev.ccpocket.protocol.Directories
 import dev.ccpocket.protocol.Frame
 import dev.ccpocket.protocol.ListDirectories
+import dev.ccpocket.protocol.ClientCaps
+import dev.ccpocket.protocol.ListHomeHistory
+import dev.ccpocket.protocol.HomeHistoryPage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -72,6 +75,27 @@ class RequestRouterDirectoryCapsTest {
         val emitted = mutableListOf<Frame>()
         router(CoroutineScope(Dispatchers.Default)).handle(ListDirectories(null), { emitted += it }, caps = caps)
         (emitted.single() as Directories).entries.map { it.path }
+    }
+
+    @Test
+    fun historyIsNegotiatedPerOwnerAndCannotOverwriteDirectories() = runBlocking {
+        val router = router(CoroutineScope(Dispatchers.Default))
+        val caps = RequestRouter.ClientCapsHolder()
+        val replies = mutableListOf<Frame>()
+        suspend fun request(frame: Frame, origin: String? = null) {
+            router.handle(frame, { replies += it }, origin = origin, caps = caps)
+        }
+        request(ListDirectories())
+        assertEquals(false, (replies.removeAt(0) as Directories).homeHistoryAvailable)
+        request(ListHomeHistory("old"))
+        assertEquals(0, replies.size)
+        request(ClientCaps(supportsSessionProgress = true))
+        request(ListDirectories())
+        assertEquals(true, (replies.removeAt(0) as Directories).homeHistoryAvailable)
+        request(ListHomeHistory("restricted"), "bridge")
+        assertEquals(0, replies.size)
+        request(ListHomeHistory("owner"))
+        assertEquals(HomeHistoryPage("owner"), replies.single())
     }
 
     @Test

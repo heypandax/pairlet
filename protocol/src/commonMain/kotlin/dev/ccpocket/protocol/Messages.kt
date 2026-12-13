@@ -10,7 +10,45 @@ import kotlinx.serialization.Serializable
 /** List browsable directories: recents + children of an optional [root] (null => recents + defaults). */
 @Serializable
 @SerialName("pocket/dirs.list")
-data class ListDirectories(val root: String? = null) : ToDaemon
+data class ListDirectories(
+    val root: String? = null,
+    /** Optional, bounded request for already-known threads that may have gone idle while away. */
+    val follow: List<HomeThread> = emptyList(),
+) : ToDaemon
+
+const val HOME_THREAD_BATCH = 12
+
+@Serializable
+data class HomeThread(val workdir: String, val agent: AgentKind, val sessionId: String)
+
+@Serializable
+data class HomeUpdate(val thread: HomeThread, val progress: SessionProgress)
+
+/** A separate, read-only stream. A page can never replace the directory list or open a project. */
+@Serializable
+@SerialName("pocket/home.list")
+data class ListHomeHistory(
+    val requestId: String,
+    val cursor: String? = null,
+    /** First page only. Check local shortcuts against explicit archive and managed-list exclusions. */
+    val known: List<HomeThread> = emptyList(),
+) : ToDaemon
+
+const val HOME_HISTORY_KNOWN = 128
+const val HOME_HISTORY_PAGE_SIZE = 30
+
+@Serializable
+data class HomeHistoryRow(val thread: HomeThread, val title: String, val progress: SessionProgress? = null)
+
+@Serializable
+@SerialName("pocket/home.page")
+data class HomeHistoryPage(
+    val requestId: String,
+    val rows: List<HomeHistoryRow> = emptyList(),
+    val nextCursor: String? = null,
+    val hidden: List<HomeThread> = emptyList(),
+    val failed: Boolean = false,
+) : ToPhone
 
 /** Pull the daemon-authoritative, account-wide pending approval queue.
  *
@@ -809,7 +847,13 @@ data class PresetsState(
 
 @Serializable
 @SerialName("pocket/dirs")
-data class Directories(val entries: List<DirectoryEntry>, val root: String? = null) : ToPhone
+data class Directories(
+    val entries: List<DirectoryEntry>,
+    val root: String? = null,
+    /** Never mix historical updates into activeSessions or claim a process is still running. */
+    val updates: List<HomeUpdate> = emptyList(),
+    val homeHistoryAvailable: Boolean = false,
+) : ToPhone
 
 @Serializable
 @SerialName("pocket/sessions")

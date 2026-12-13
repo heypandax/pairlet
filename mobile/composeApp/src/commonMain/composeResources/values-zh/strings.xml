@@ -103,6 +103,31 @@
     <string name="ses_question_hint">可能待确认</string>
     <string name="ses_child">子任务有进展</string>
     <string name="ses_processes">%1$d 个进程</string>
+    <string name="home_search">搜索会话</string>
+    <string name="home_search_hint">搜索会话、项目或 Agent</string>
+    <string name="home_empty">暂无会话</string>
+    <string name="home_empty_hint">从项目里继续已有会话，或点右下角的 + 新建会话。</string>
+    <string name="home_history_retry">会话加载失败，点此重试</string>
+    <string name="home_no_match">没有匹配的会话</string>
+    <string name="home_projects">浏览项目</string>
+    <string name="home_remove">从列表移除</string>
+    <string name="home_remove_hint">保留历史，收到新消息后重新显示</string>
+    <string name="home_local_name">重命名</string>
+    <string name="home_pinned">已置顶</string>
+    <string name="home_recent">最近会话</string>
+    <string name="home_unread">未读</string>
+    <string name="ses_more">会话选项</string>
+    <string name="ses_later">稍后处理</string>
+    <string name="ses_replace_later">更新稍后处理的记录</string>
+    <string name="ses_cancel_later">取消稍后处理</string>
+    <string name="ses_skip">无需处理</string>
+    <string name="ses_handled">已处理</string>
+    <string name="ses_undo_mark">撤销标记</string>
+    <string name="ses_later_hint">每个会话保留一条，直到你处理或取消</string>
+    <string name="ses_skip_hint">只忽略这条回复，不会回复 Agent</string>
+    <string name="ses_home_alias">本机简称</string>
+    <string name="ses_alias_hint">仅在本机首页显示，留空恢复自动标题</string>
+    <string name="ses_saved">已保存</string>
     <string name="ses_other_open">其他已打开</string>
     <string name="ses_active">进行中</string>
     <string name="ses_recent">最近</string>
@@ -1478,8 +1503,8 @@
 
     <!-- ── 项目 ─────────────────────────────────────────────────────────── -->
     <string name="proj_machine_line">%1$s · %2$s</string>
-    <string name="proj_loading_on_machine">正在读取 %1$s 上的项目…</string>
-    <string name="proj_loading_projects">正在读取项目…</string>
+    <string name="proj_loading_on_machine">正在读取 %1$s 上的会话…</string>
+    <string name="proj_loading_projects">正在读取会话…</string>
     <string name="proj_state_reconnecting">重连中</string>
     <string name="proj_open_computers">电脑</string>
     <string name="proj_more">更多选项</string>

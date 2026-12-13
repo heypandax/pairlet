@@ -12,6 +12,12 @@ internal class SessionProgressReader {
     private var text = ""
     private var timestamp: String? = null
     private var completed = false
+    private var userAt: Long? = null
+
+    fun user(obj: JsonObject) {
+        reset(obj)
+        userAt = timestamp?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    }
 
     fun reset(obj: JsonObject? = null) {
         text = ""
@@ -19,10 +25,17 @@ internal class SessionProgressReader {
         completed = false
     }
 
+    private fun discardReply() {
+        reset()
+        timestamp = userAt?.let { Instant.ofEpochMilli(it).toString() }
+    }
+
     fun claudeAssistant(obj: JsonObject) {
         val msg = obj["message"] as? JsonObject ?: return
         if (msg.value("model") == "<synthetic>" || obj.value("isApiErrorMessage") == "true") {
-            reset()
+            // The placeholder is not an assistant reply. Keep only the real user send
+            // that preceded it, even if the provider immediately rejected the turn.
+            discardReply()
             return
         }
         val content = msg["content"]
@@ -47,8 +60,9 @@ internal class SessionProgressReader {
         }
         if (obj.value("type") != "event_msg") return
         when (event.value("type")) {
-            "task_started", "turn_started", "user_message" -> reset(obj)
-            "turn_aborted", "task_failed", "error" -> reset()
+            "task_started", "turn_started" -> reset(obj)
+            "user_message" -> user(obj)
+            "turn_aborted", "task_failed", "error" -> discardReply()
             "agent_message" -> update(obj, event.value("message"), false)
             "task_complete", "turn_complete" -> update(obj, event.value("last_agent_message"), true)
         }
@@ -76,7 +90,7 @@ internal class SessionProgressReader {
             val start = (ASK.find(line)!!.range.first - 16).coerceAtLeast(0)
             (listOf(line.drop(start)) + lines.drop(question + 1).take(3)).joinToString(" ")
         } else lines.take(2).joinToString(" ")
-        return SessionProgress(preview.take(120).trimEnd { it.isHighSurrogate() }, at, completed, question >= 0)
+        return SessionProgress(preview.take(120).trimEnd { it.isHighSurrogate() }, at, completed, question >= 0, userAt)
     }
 
     private fun JsonObject.value(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull

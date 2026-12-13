@@ -255,6 +255,8 @@ class RequestRouter(
      *  already-shipped client hard-fails the whole Envelope on an unknown [AgentKind], so opencode
      *  rows must never reach a peer that didn't declare them. */
     class ClientCapsHolder {
+        internal val homeHistory = dev.ccpocket.daemon.disk.HomeHistory()
+
         @Volatile var supportsOpencode: Boolean = false
 
         /** issue #206: the client decodes AgentKind.KIMI — same gate as [supportsOpencode]. KIMI was added
@@ -412,6 +414,7 @@ class RequestRouter(
         fun allowedForCaps(frame: Frame, caps: ClientCapsHolder?): Boolean = when {
             frame is dev.ccpocket.protocol.HistoryComplete || frame is dev.ccpocket.protocol.PromptProgress || frame is dev.ccpocket.protocol.ApprovalProgress -> caps?.supportsDiagnostics == true
             approvalV2Only(frame) -> caps?.supportsApprovalV2 == true
+            frame is dev.ccpocket.protocol.HomeHistoryPage -> caps?.supportsSessionProgress == true
             // issue #362: replies AND pushes — a pin frame only reaches a connection that declared it
             frame is dev.ccpocket.protocol.ProjectPinsState -> caps?.supportsProjectPins == true
             // issue #360: replies AND pushes — a managed frame only reaches a connection that declared it; a null /
@@ -558,8 +561,42 @@ class RequestRouter(
                 caps?.supportsShortHistoryWindow = frame.supportsShortHistoryWindow // lean history: byte-bounded windows
             }
 
-            is ListDirectories ->
-                sink.emit(Directories(filterDirs(dirs.listDirectories(frame.root, registry.busyCwds(), registry.liveByCwd(), includeOpencode = caps?.supportsOpencode == true, includeKimi = caps?.supportsKimi == true, includeZcode = caps?.supportsZcode == true, includeDsh = caps?.supportsDsh == true, includeProgress = isOwner(origin) && caps?.supportsSessionProgress == true), caps)))
+            is ListDirectories -> {
+                val progress = isOwner(origin) && caps?.supportsSessionProgress == true
+                val entries = filterDirs(dirs.listDirectories(
+                    frame.root, registry.busyCwds(), registry.liveByCwd(),
+                    includeOpencode = caps?.supportsOpencode == true, includeKimi = caps?.supportsKimi == true,
+                    includeZcode = caps?.supportsZcode == true, includeDsh = caps?.supportsDsh == true,
+                    includeProgress = progress,
+                ), caps)
+                val updates = if (progress && frame.root == null && frame.follow.isNotEmpty())
+                    dev.ccpocket.daemon.disk.homeUpdates(entries, frame.follow) else emptyList()
+                if (progress && frame.root == null) caps?.homeHistory?.projects = entries
+                sink.emit(Directories(entries, updates = updates, homeHistoryAvailable = progress && frame.root == null))
+            }
+
+            is dev.ccpocket.protocol.ListHomeHistory -> {
+                if (!isOwner(origin) || caps?.supportsSessionProgress != true) return
+                // Use only this connection's server-discovered roots. Never block the inbound
+                // prompt/approval loop on the cold scan, or rescan the tree on each page.
+                suspend fun reply() {
+                    val page = caps.homeHistory.page(frame) { entries ->
+                        dev.ccpocket.daemon.disk.homeHistoryIndex(
+                            entries, frame.known, ::groupWorkdir, registry::scanSessions,
+                            { SessionArchive.archivedIds(it, archiveFile) }, managedSessions?.store,
+                        )
+                    }
+                    sink.emit(page)
+                }
+                if (listingLane == null) reply() else scope.launch(Dispatchers.IO) {
+                    try {
+                        reply()
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        listingLog.warn("home history delivery failed: ${e::class.simpleName}")
+                    }
+                }
+            }
 
             // Owner control-plane pull: push is alert-only, so every foreground client can reconstruct the
             // complete queue even if APNs/FCM was delayed or lost. Restricted credentials must never learn

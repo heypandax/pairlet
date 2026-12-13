@@ -715,6 +715,8 @@ private fun ProjectsHeader(
     // computer being read rather than reporting the transport ("connecting…"), and nothing under the rows
     // repeats it. It also withholds Review — a queue whose count this machine has not reported yet.
     waitingForProjects: Boolean = false,
+    projects: Boolean = false,
+    onSwitchPage: (() -> Unit)? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val recovery = connRecovery(phase)
@@ -745,7 +747,7 @@ private fun ProjectsHeader(
                     if (searchOpen) {
                         // the field takes the whole row: while searching, the list below IS the answer, so
                         // nothing else on this row can compete for the space
-                        HeaderSearchField(query, onQueryChange, Modifier.weight(1f))
+                        HeaderSearchField(query, onQueryChange, Modifier.weight(1f), projects)
                         Spacer(Modifier.width(Metric.gapS))
                         Text(
                             stringResource(Res.string.proj_search_cancel), color = Tok.accent, style = TypeRole.action,
@@ -762,7 +764,7 @@ private fun ProjectsHeader(
                         maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     HeaderIconAction(
-                        Icons.Rounded.Search, stringResource(Res.string.proj_search),
+                        Icons.Rounded.Search, stringResource(if (projects) Res.string.proj_search else Res.string.home_search),
                         enabled = searchEnabled, onClick = onOpenSearch,
                     )
                     HeaderIconAction(
@@ -789,13 +791,9 @@ private fun ProjectsHeader(
                 }
                 // ── row 2: the written machine state ──
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = Metric.gapXs),
-                    verticalAlignment = Alignment.Top,
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(bottom = Metric.gapXs),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // the mark rides the FIRST line of the sentence: centred against a wrapped
-                    // block it drifts into the gutter between lines and stops reading as its mark
-                    // …and while the list is still coming it breathes on the skeleton's own cycle
-                    // (issue #261), so the one thing the header says about waiting is visibly alive
                     val markAlpha = if (waitingForProjects) breathingAlpha(0) else 1f
                     Box(
                         Modifier.height(with(LocalDensity.current) { TypeRole.preview.lineHeight.toDp() })
@@ -804,10 +802,23 @@ private fun ProjectsHeader(
                     ) { StateMarkGlyph(recovery.mark, stateColor(recovery.tone)) }
                     Spacer(Modifier.width(Metric.gapS))
                     Text(
-                        stateLine,
-                        color = Tok.tx2, style = TypeRole.preview,
+                        stateLine, modifier = Modifier.weight(1f),
+                        color = Tok.tx2, fontSize = 13.sp, style = tightCenter(13.sp),
                         maxLines = 3, overflow = TextOverflow.Ellipsis,
                     )
+                    if (!searchOpen && onSwitchPage != null) {
+                        Row(
+                            Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button, onClick = onSwitchPage).padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (!projects) Icon(Icons.Outlined.Folder, null, tint = Tok.accent, modifier = Modifier.size(16.dp))
+                            Text(stringResource(if (projects) Res.string.sessions_title else Res.string.dir_projects),
+                                fontSize = 14.sp, style = tightCenter(14.sp), color = Tok.accent, fontWeight = FontWeight.Medium)
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Tok.accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
             body()
@@ -855,7 +866,7 @@ private fun HeaderIconAction(
  * collapses, so leaving search can never strand the list under a filter nobody can see.
  */
 @Composable
-private fun HeaderSearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun HeaderSearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier, projects: Boolean) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val shape = RoundedCornerShape(11.dp)
@@ -869,7 +880,7 @@ private fun HeaderSearchField(query: String, onQueryChange: (String) -> Unit, mo
         Spacer(Modifier.width(9.dp))
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
-                Text(stringResource(Res.string.filter_hint), color = Tok.muted, style = TypeRole.preview)
+                Text(stringResource(if (projects) Res.string.filter_hint else Res.string.home_search_hint), color = Tok.muted, style = TypeRole.preview, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = query,
@@ -1078,7 +1089,7 @@ internal fun DirectorySkeleton( // internal: EntryFlowUiTest pins its header aga
     if (showSettings) { NavBarPadded { SettingsScreen(repo, onBack = { showSettings = false }) }; return }
     var showQuota by remember { mutableStateOf(false) }
     ProjectsHeader(
-        title = stringResource(Res.string.dir_projects),
+        title = stringResource(Res.string.sessions_title),
         phase = repo.phase.value,
         machine = repo.paired.value?.displayName(),
         // this machine has told us NOTHING yet: the label without a count, rather than a stale number
@@ -1100,7 +1111,7 @@ internal fun DirectorySkeleton( // internal: EntryFlowUiTest pins its header aga
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             SkeletonSectionLabel()
-            repeat(LoadingMotion.ROWS) { i -> SkeletonProjectRow(i) }
+            repeat(LoadingMotion.ROWS) { i -> SkeletonSessionRow(i) }
         }
         // the skeleton carries the strip too: on a RECONNECT the previous link's snapshot is already in
         // hand, and a strip that only appeared once the list landed would be exactly the skeleton→list
@@ -1143,53 +1154,26 @@ private fun SkeletonSectionLabel() {
     }
 }
 
-/**
- * One skeleton row: the anatomy of a real project row ([DirCell]) with its content withheld — the name
- * line, the mono path line under it, and the trailing affordance box the ＋ occupies. Same fill, same
- * radius, same paddings, so the row that replaces it needs no space it did not already have.
- *
- * Each bar rides an INVISIBLE line of the type it stands in for, rather than a hand-picked dp height: the
- * row then measures exactly what [DirCell] measures, by construction, at any font scale.
- */
+/** Match the title, final message and metadata row of a normal conversation. */
 @Composable
-private fun SkeletonProjectRow(index: Int) {
+private fun SkeletonSessionRow(index: Int) {
     val alpha = breathingAlpha(index)
-    Row(
-        Modifier.testTag("skeleton-row").fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .graphicsLayer { this.alpha = alpha }
-            .background(Tok.surface)
-            // DirCell's paddings, with its ＋-bearing end inset — every project row carries one
-            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier.testTag("skeleton-row").fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .graphicsLayer { this.alpha = alpha }.background(Tok.surface)
+            .padding(start = 13.dp, top = 12.dp, end = 6.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            // widths vary per row: five identical bars read as a table, not as projects
-            SkeletonBar(
-                barHeight = 15.dp, radius = 4.dp, fraction = SKELETON_TITLE_W[index % SKELETON_TITLE_W.size],
-                color = Tok.hair, lineSize = 14.sp, mono = false, // DirCell's name line
-            )
-            SkeletonBar(
-                barHeight = 11.dp, radius = 3.dp, fraction = SKELETON_PATH_W[index % SKELETON_PATH_W.size],
-                color = Tok.raised, lineSize = 11.sp, mono = true, // …and its mono path line
-            )
+        Box(Modifier.height(17.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.height(14.dp).fillMaxWidth(SKELETON_TITLE_W[index % SKELETON_TITLE_W.size])
+                .clip(RoundedCornerShape(4.dp)).background(Tok.hair))
         }
-        // where the ＋ lands: the same 32 dp box the real glyph holds open
-        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.height(11.dp).width(6.dp).clip(RoundedCornerShape(2.dp)).background(Tok.raised))
+        Box(Modifier.padding(top = 5.dp).height(19.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.height(11.dp).fillMaxWidth(SKELETON_PATH_W[index % SKELETON_PATH_W.size])
+                .clip(RoundedCornerShape(3.dp)).background(Tok.raised))
         }
-    }
-}
-
-/** A bar on the baseline of the (blank) line of type it replaces. */
-@Composable
-private fun SkeletonBar(barHeight: Dp, radius: Dp, fraction: Float, color: Color, lineSize: TextUnit, mono: Boolean) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-        Text(
-            " ", color = Color.Transparent, fontSize = lineSize, maxLines = 1,
-            fontFamily = if (mono) FontFamily.Monospace else null,
-            fontWeight = if (mono) null else FontWeight.Medium,
-        )
-        Box(Modifier.height(barHeight).fillMaxWidth(fraction).clip(RoundedCornerShape(radius)).background(color))
+        Box(Modifier.height(40.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.height(9.dp).fillMaxWidth(.35f).clip(RoundedCornerShape(3.dp)).background(Tok.raised))
+        }
     }
 }
 
@@ -1343,12 +1327,14 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
     repo: PocketRepository,
     onOpenFleet: () -> Unit = {},
     onOpenInbox: () -> Unit = {},
+    projectPage: MutableState<Boolean> = remember(repo, repo.paired.value?.accountId) { mutableStateOf(false) },
 ) {
+    var projects by projectPage
     // Search is a MODE of this screen now (issue #260): the field lives in the title row while it is open,
     // and collapsing it clears the query — so the filtered-empty state can only ever be reached from a
     // search that is visibly on screen, never inherited from a field nobody can see. The transitions live
     // in [ProjectSearch] so that invariant is pinned without a screen.
-    var search by remember { mutableStateOf(ProjectSearch()) }
+    var search by remember(projects, repo.paired.value?.accountId) { mutableStateOf(ProjectSearch()) }
     val query = search.query
     var showHelp by remember { mutableStateOf(false) }
     if (showHelp) {
@@ -1380,23 +1366,32 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
     val base = remember(visibleDirs, browse, root) {
         browse?.takeIf { b -> visibleDirs.any { it.path == b || it.path.startsWith(b + sepOf(b)) } } ?: root // sep-aware: a Windows daemon's paths use '\' (issue #19/#22 — tree drill-in)
     }
-    val treeMode = tree && query.isBlank() // filtering or flat mode both render the flat grouped list
+    val treeMode = projects && tree && query.isBlank() // filtering or flat mode both render the flat grouped list
 
-    val openSessionsLabel = stringResource(Res.string.dir_open_sessions)
     val projectsLabel = stringResource(Res.string.dir_projects)
     val pinnedLabel = stringResource(Res.string.dir_pinned)
     val currentProjectLabel = stringResource(Res.string.dir_current_project)
-    // drilled into a folder → the header names where you are (folder name); root keeps the section title.
-    // This stops the big title and the in-list "Projects" label from both reading "Projects" while drilled in.
-    // Reuse crumbs() (the breadcrumb's helper) so the title and breadcrumb tail stay identical by construction.
-    val headerTitle = if (treeMode && base != root) crumbs(base).lastOrNull() ?: projectsLabel else projectsLabel
+    // Tree drill-down stays local to Projects.
+    val headerTitle = when {
+        !projects -> stringResource(Res.string.sessions_title)
+        treeMode && base != root -> crumbs(base).lastOrNull() ?: projectsLabel
+        else -> projectsLabel
+    }
     val requests = repo.fleetAttention()
     val attention = requests.filter { it.current }.map { e ->
         SessionAttention(e.sessionId, e.workdir, isQuestion = repo.attentionAsk(e)?.isQuestion == true)
     }
-    val overview = projectOverview(visibleDirs, repo.pinnedPaths, query, attention, repo.unseenSessions.value, repo::possibleQuestion)
-    var showIdle by remember(repo.paired.value?.accountId) { mutableStateOf(false) }
-    val live = if (showIdle) overview.sessions else overview.sessions.dropLast(overview.foldable)
+    val history = if (projects) null else repo.homeHistory
+    val overview = projectOverview(
+        visibleDirs, repo.pinnedPaths, query, attention, repo.unseenSessions.value,
+        choices = repo.sessionChoices, agents = agentFilter, home = if (projects) emptyMap() else repo.homeSessions,
+        hidden = history?.hidden.orEmpty(), possible = repo::possibleQuestion,
+    )
+    dev.ccpocket.app.SystemBackHandler(
+        enabled = (search.open || projects) && repo.convoId.value == null,
+    ) {
+        if (search.open) search = search.collapsed() else projects = false
+    }
     val pinned = overview.pinned
     // at the root, also surface projects OUTSIDE it (other drives / off-home) as plain leaves
     val treeRows = remember(visibleDirs, base, root) { buildTree(visibleDirs, base, includeOrphans = base == root) }
@@ -1407,6 +1402,7 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
     }
     val childRows = remember(treeRows, currentLeaf) { if (currentLeaf != null) treeRows.drop(1) else treeRows }
     // long-press a project → a small sheet to pin/unpin it
+    var sessionAction by remember(repo.paired.value?.accountId) { mutableStateOf<ProjectSession?>(null) }
     var actionTarget by remember { mutableStateOf<DirectoryEntry?>(null) }
     // "+" → type an arbitrary path to start a session in a folder with no prior history (issue #7)
     var showNewPath by remember { mutableStateOf(false) }
@@ -1429,7 +1425,38 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
 
     // typing in the filter then scrolling the list dismisses the keyboard (fires once per scroll gesture)
     val focus = LocalFocusManager.current
-    val listState = rememberLazyListState()
+    val homeScroll = rememberLazyListState()
+    val projectScroll = rememberLazyListState()
+    val listState = if (projects) projectScroll else homeScroll
+    val count = overview.sessions.size
+    // Older local shortcuts may already sit below the last downloaded row. Fetch at the
+    // history boundary so the next page doesn't land above the reader. A filter with no
+    // matching history keeps looking, even when there are pinned or cached matches.
+    val pageEnd = if (history?.cursor == null) 0 else overview.sessions.indexOfLast {
+        it.pin == 0L && it.key in history.rows
+    } + 1
+    LaunchedEffect(history?.canLoad, history?.cursor, history?.failed, pageEnd, count, query, agentFilter) {
+        if (history == null || !history.canLoad || history.failed) return@LaunchedEffect
+        if (pageEnd > 0) {
+            snapshotFlow {
+                val layout = homeScroll.layoutInfo
+                layout.totalItemsCount >= count && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= pageEnd - 5
+            }.first { it }
+        }
+        repo.loadHomeHistory()
+    }
+    val firstKey = overview.sessions.firstOrNull()?.key
+    // Keys preserve a reader's position further down. At the top, show newly promoted rows
+    // instead of letting LazyColumn follow the previous first key down the list.
+    val wasAtTop by remember(homeScroll) {
+        androidx.compose.runtime.derivedStateOf {
+            homeScroll.firstVisibleItemIndex == 0 && homeScroll.firstVisibleItemScrollOffset == 0
+        }
+    }
+    LaunchedEffect(firstKey, projects) {
+        if (!projects && wasAtTop && !homeScroll.isScrollInProgress) homeScroll.scrollToItem(0)
+    }
+    LaunchedEffect(query) { if (query.isNotEmpty()) listState.scrollToItem(0) }
     LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) focus.clearFocus() }
     val approvalCount = requests.size
     val approvalsRefreshing = repo.fleetMachines().any { it.pending > 0 && it.status != MachineStatus.ONLINE }
@@ -1445,6 +1472,8 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
     // fleet doorway now, and it carries the same real waiting count the old chevron did.
     ProjectsHeader(
         title = headerTitle,
+        projects = projects,
+        onSwitchPage = { projects = !projects },
         phase = repo.phase.value,
         machine = repo.paired.value?.displayName(),
         fleetWaiting = approvalCount,
@@ -1490,6 +1519,49 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
                 agentFiltered = !agentFilterIsAll(agentFilter),
             )
             when {
+                !projects && overview.sessions.isEmpty() && history?.more != true -> Column(
+                    Modifier.fillMaxSize().padding(30.dp), verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val filtered = !agentFilterIsAll(agentFilter)
+                    Text(stringResource(if (query.isNotBlank() || filtered) Res.string.home_no_match else Res.string.home_empty),
+                        fontSize = 16.sp, color = Tok.tx, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    when {
+                        query.isNotBlank() -> OutlinedButton({ search = search.collapsed() }) { Text(stringResource(Res.string.proj_search_cancel)) }
+                        filtered -> OutlinedButton({ repo.clearAgentFilter() }) { Text(stringResource(Res.string.proj_clear_filter)) }
+                        else -> {
+                            Text(stringResource(Res.string.home_empty_hint), color = Tok.tx2, fontSize = 13.sp, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(16.dp))
+                            OutlinedButton({ projects = true }) { Text(stringResource(Res.string.home_projects)) }
+                        }
+                    }
+                }
+                !projects -> LazyColumn(
+                    Modifier.fillMaxSize().padding(horizontal = 16.dp), state = homeScroll,
+                    contentPadding = PaddingValues(bottom = approvalClearance),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(overview.sessions, key = { _, row -> row.key }) { i, row ->
+                        LandingReveal(i, landing) {
+                            HomeSessionCell(row, onOptions = { sessionAction = row }) {
+                                val s = row.session
+                                repo.openSession(row.project.path, s.sessionId, title = s.title, agent = s.agent)
+                            }
+                        }
+                    }
+                    if (history?.more == true) item {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                            if (history.failed) {
+                                TextButton(onClick = repo::loadHomeHistory) {
+                                    Text(stringResource(Res.string.home_history_retry), color = Tok.accent)
+                                }
+                            } else {
+                                CircularProgressIndicator(Modifier.size(18.dp), color = Tok.accent, strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                }
                 emptyKind == DirEmptyKind.NO_PROJECTS ->
                     EmptyDirectories({ repo.refreshDirectories() }, openFolderEntry)
                 emptyKind == DirEmptyKind.AGENT_FILTERED ->
@@ -1537,32 +1609,7 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
                             heading(pinnedLabel)
                             projects(pinned, "p:")
                         }
-                        if (live.isNotEmpty()) {
-                            heading("$openSessionsLabel · ${overview.sessions.size}")
-                            val first = reveal(live.size)
-                            itemsIndexed(live, key = { _, row -> "a:" + row.key }) { i, row ->
-                                LandingReveal(first + i, landing) {
-                                    LiveProjectCell(
-                                        row, onLongPress = { actionTarget = row.project },
-                                        onBrowse = { repo.listSessions(row.project.path) },
-                                        onNewSession = { newPathTarget = row.project.path },
-                                        onClick = {
-                                            val s = row.session
-                                            repo.openSession(row.project.path, s.sessionId, title = s.title, agent = s.agent)
-                                        },
-                                    )
-                                }
-                            }
-                            if (overview.foldable > 0) {
-                                val at = reveal()
-                                item(key = "toggle-idle") {
-                                    LandingReveal(at, landing) {
-                                        IdleSessionsToggle(overview.foldable, showIdle) { showIdle = !showIdle }
-                                    }
-                                }
-                            }
-                        }
-                        if (pinned.isNotEmpty() || live.isNotEmpty()) heading(projectsLabel)
+                        if (overview.projects.isNotEmpty() && pinned.isNotEmpty()) heading(projectsLabel)
                         if (!treeMode) {
                             bareToggleIfNeeded()
                             projects(overview.projects, "d:")
@@ -1657,6 +1704,11 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
         // The FAILURE direction is the one that needs wiring: nothing opened, so this screen is still here
         // and the sheet has to come back carrying the draft and one inline line saying what happened.
         LaunchedEffect(repo.newTaskError.value) { if (repo.newTaskError.value != null) showNewTask = true }
+        sessionAction?.let { target ->
+            val current = overview.sessions.firstOrNull { it.key == target.key }
+            if (current != null) HomeSessionActions(repo, current) { sessionAction = null }
+            else LaunchedEffect(target) { sessionAction = null }
+        }
         actionTarget?.let { t -> ProjectActionsSheet(repo, t) { actionTarget = null } }
         if (showNewPath) NewPathSheet(
             // drilled into a folder → seed it as the parent so the user types only the new project's name (issue #7)
@@ -2088,112 +2140,70 @@ private fun ProjectCell(repo: PocketRepository, e: DirectoryEntry, onLongPress: 
     }
 }
 
+/** One conversation, one tap target. Metadata and attention stay on the row as its position changes. */
 @Composable
-private fun IdleSessionsToggle(count: Int, expanded: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).heightIn(min = 44.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            if (expanded) stringResource(Res.string.dir_hide_idle) else stringResource(Res.string.dir_show_idle, count),
-            color = Tok.tx2, fontSize = 12.sp, style = tightCenter(12.sp),
-        )
-        Icon(Icons.Rounded.KeyboardArrowDown, null, tint = Tok.tx2, modifier = Modifier.size(18.dp).rotate(if (expanded) 180f else 0f))
-    }
-}
-
-@Composable
-private fun ProjectSessionStatus(row: ProjectSession) {
-    val label = when (row.section) {
-        FocusSection.PENDING -> if (row.needsAnswer) Res.string.st_answer else Res.string.ap_required
-        FocusSection.POSSIBLE -> Res.string.ses_question_hint
-        FocusSection.WORKING -> if (row.session.childActive) Res.string.ses_child else Res.string.st_running
-        FocusSection.RESULT -> Res.string.st_new_result
-        FocusSection.OPEN -> null
-    }
-    if (label != null) {
-        val color = when (row.section) {
-            FocusSection.WORKING -> Tok.ok
-            FocusSection.RESULT -> Tok.info
-            else -> Tok.warn
-        }
-        val mark = when (row.section) {
-            FocusSection.WORKING -> StateMark.DOT
-            FocusSection.RESULT -> StateMark.HALF_DOT
-            else -> StateMark.DIAMOND
-        }
-        StateMarkGlyph(mark, color, size = 7.dp)
-        Text(stringResource(label), color = color, fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1)
-    }
-}
-
-/** Home is for switching across projects. Keep history and creation off the title line, and never
- * promote a question inferred from prose to an approval action. The title itself stays unmodified. */
-@Composable
-private fun LiveProjectCell(
-    row: ProjectSession,
-    onLongPress: () -> Unit,
-    onBrowse: () -> Unit,
-    onNewSession: () -> Unit,
-    onClick: () -> Unit,
-) {
-    val e = row.project
+private fun HomeSessionCell(row: ProjectSession, onOptions: () -> Unit, onClick: () -> Unit) {
     val s = row.session
+    val e = row.project
+    val pinned = row.pin > 0
+    val status = when (row.section) {
+        FocusSection.PENDING -> if (row.needsAnswer) Res.string.st_answer else Res.string.ap_required
+        FocusSection.WORKING -> if (s.childActive) Res.string.ses_child else Res.string.st_running
+        FocusSection.LATER -> Res.string.ses_later
+        else -> null
+    }
+    val statusColor = when (row.section) {
+        FocusSection.PENDING -> Tok.warn
+        FocusSection.WORKING -> Tok.ok
+        else -> Tok.info
+    }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Tok.surface)
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
-            .padding(start = 12.dp, top = 11.dp, bottom = 3.dp, end = 6.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(if (pinned) Tok.raised else Tok.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onOptions)
+            .padding(start = 13.dp, top = 12.dp, end = 6.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().padding(end = 7.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            row.tag?.let {
-                Text("#$it", color = Tok.tx2, fontFamily = FontFamily.Monospace, fontSize = 11.sp, style = tightCenter(11.sp))
-            }
+            if (pinned) Icon(Icons.Filled.PushPin, stringResource(Res.string.home_pinned), tint = Tok.accent, modifier = Modifier.size(14.dp))
             Text(
-                s.title?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.session_fallback),
-                color = Tok.tx, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, style = tightCenter(14.sp),
+                row.title ?: stringResource(Res.string.session_fallback),
+                color = Tok.tx, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, style = tightCenter(15.sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
-            if (LocalDensity.current.fontScale <= 1.3f) ProjectSessionStatus(row)
-        }
-        if (LocalDensity.current.fontScale > 1.3f && row.section != FocusSection.OPEN) {
-            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                ProjectSessionStatus(row)
+            row.displayTime?.let {
+                Text(relativeTime(it), color = Tok.muted, fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1)
             }
         }
         row.preview?.let {
             Text(
-                it, color = Tok.tx2, fontSize = 13.sp, lineHeight = 18.sp,
-                maxLines = if (row.section == FocusSection.POSSIBLE) 2 else 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp, end = 6.dp),
+                it, color = Tok.tx2, fontSize = 13.sp, lineHeight = 19.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp, end = 7.dp),
             )
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val context = buildList {
                 add(e.name.ifBlank { e.path })
                 add(agentName(s.agent))
+                row.tag?.let { add("#$it") }
                 if (s.processCount > 1) add(stringResource(Res.string.ses_processes, s.processCount))
                 s.origin?.let { add("via $it") }
-                s.progress?.at?.takeIf { it > 0 }?.let { add(relativeTime(it)) }
                 s.gitBranch?.takeUnless { it.isBlank() || it == "HEAD" }?.let { add("⑂ $it") }
             }
             Text(
                 context.joinToString(" · "), color = Tok.muted, fontSize = 11.sp, style = tightCenter(11.sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
-            if (e.hasSessions) {
-                Box(
-                    Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onBrowse)
-                        .padding(horizontal = 10.dp), contentAlignment = Alignment.Center,
-                ) {
-                    Text(stringResource(Res.string.history_badge), color = Tok.tx2, fontSize = 11.sp, style = tightCenter(11.sp))
-                }
-            }
-            NewSessionGlyph(onNewSession)
+            if (status != null) Text(stringResource(status), color = statusColor, fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1)
+            if (row.unread) Text(stringResource(Res.string.home_unread), color = Tok.accent, fontSize = 11.sp, style = tightCenter(11.sp), maxLines = 1)
+            Icon(
+                Icons.Rounded.MoreHoriz, stringResource(Res.string.ses_more), tint = Tok.tx2,
+                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOptions).padding(10.dp),
+            )
         }
-        e.worktreeOf?.let { WorktreeOfCaption(it) }
     }
 }
 

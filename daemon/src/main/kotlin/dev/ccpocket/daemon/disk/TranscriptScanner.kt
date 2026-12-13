@@ -168,7 +168,7 @@ object TranscriptScanner {
                                 result.str("agentId")?.takeIf { it.length in 1..80 }?.let { children.add(it) }
                                 if (children.size > 16) children.remove(children.first())
                             }
-                            if (isRealUserTurn(obj) && !TranscriptNoise.isNoiseUserText(extractUserText(obj))) progress.reset(obj)
+                            if (isRealUserTurn(obj) && !TranscriptNoise.isNoiseUserText(extractUserText(obj))) progress.user(obj)
                         }
                     }
                 }

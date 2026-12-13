@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.height
 import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.protocol.Directories
 import dev.ccpocket.protocol.DirectoryEntry
+import dev.ccpocket.protocol.ActiveSession
+import dev.ccpocket.protocol.SessionProgress
 import dev.ccpocket.app.pairing.PairedDaemon
 import dev.ccpocket.app.present
 import dev.ccpocket.app.resources.Res
@@ -58,14 +60,10 @@ class ProjectsLoadingUiTest {
         deviceId = "dev", credential = "cred", hostName = machine,
     )
 
-    /** Two plain projects under one parent — the ordinary two-line project card, with no live session,
-     *  no pin and no share turning it into one of the list's other row shapes. */
-    private fun projects() = Directories(
-        listOf(
-            DirectoryEntry(path = "/Users/alex/code/cc-pocket", name = "cc-pocket", isDir = true, hasSessions = true),
-            DirectoryEntry(path = "/Users/alex/code/cc-pocket-site", name = "cc-pocket-site", isDir = true, hasSessions = true),
-        ),
-    )
+    private fun projects() = Directories(listOf(
+        DirectoryEntry("/Users/alex/code/cc-pocket-site", "cc-pocket-site", true, hasSessions = true, open = true,
+            activeSessions = listOf(ActiveSession("site", "Landing page", progress = SessionProgress("Updated", 1234, true)))),
+    ))
 
     private fun baseline(
         reduceMotion: Boolean = false,
@@ -91,7 +89,7 @@ class ProjectsLoadingUiTest {
     // ══ the skeleton ═══════════════════════════════════════════════════════════════════════════════
 
     @Test
-    fun theSkeletonIsFiveRowsShapedLikeTheProjectRowsThatReplaceThem() {
+    fun theSkeletonIsFiveRowsShapedLikeTheConversationsThatReplaceThem() {
         var skeletonRow = 0f
         var skeletonRows = 0
         baseline(content = { DirectorySkeleton(it) }) {
@@ -101,7 +99,7 @@ class ProjectsLoadingUiTest {
         }
         assertEquals(5, skeletonRows, "the wait shows the design's five rows")
 
-        // …and each one stands where a real project row will: the swap must not move the list. The list is
+        // …and each one stands where a real conversation will: the swap must not move the list. The list is
         // seeded and the view mode asked for explicitly — both demo mode and the view/filter preferences
         // are process-wide state, so a test that inherits whatever ran before it measures a different row.
         var realRow = 0f
@@ -114,7 +112,7 @@ class ProjectsLoadingUiTest {
         }
         assertTrue(
             abs(skeletonRow - realRow) <= 3f,
-            "a skeleton row ($skeletonRow) must stand as tall as the project row it becomes ($realRow)",
+            "a skeleton row ($skeletonRow) must stand as tall as the conversation it becomes ($realRow)",
         )
     }
 

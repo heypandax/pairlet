@@ -479,6 +479,12 @@ class ResetInventoryTest {
             unseenSessions               R R K K K K K K
             resultsAccount               R R K K K K K K
             results.entries              R R K K K K K K
+            results.home                 R R K K K K K K
+            results.history              R R K K K K K K
+            results.homeDirty            R R K K K K K K
+            results.followOffset         R R K K K K K K
+            results.pendingSends         R R K K K K K K
+            results.choices              R R K K K K K K
             results.dirty                R R K K K K K K
             lastWorkingSessions          R R K K K K K K
             lastWorkingDirectories       R R K K K K K K

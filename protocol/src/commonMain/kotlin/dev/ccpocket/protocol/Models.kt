@@ -225,6 +225,8 @@ data class SessionProgress(
     val at: Long,
     val completed: Boolean = false,
     val possibleQuestion: Boolean = false,
+    /** Last actual user message, independent of tool/stream timestamps. Missing on legacy peers. */
+    val userAt: Long? = null,
 )
 
 /**

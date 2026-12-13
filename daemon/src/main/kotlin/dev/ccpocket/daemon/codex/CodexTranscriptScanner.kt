@@ -443,7 +443,7 @@ object CodexTranscriptScanner {
                     if (t != null && !isSyntheticUserText(t)) {
                         userCount++
                         if (firstPrompt == null) firstPrompt = t
-                        progress.reset(obj)
+                        progress.user(obj)
                     }
                 }
                 line = r.readLine()

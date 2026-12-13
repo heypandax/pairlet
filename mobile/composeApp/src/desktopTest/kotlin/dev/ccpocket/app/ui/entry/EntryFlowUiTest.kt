@@ -31,7 +31,7 @@ import dev.ccpocket.app.present
 import dev.ccpocket.app.resources.Res
 import dev.ccpocket.app.resources.cancel
 import dev.ccpocket.app.resources.proj_search_cancel
-import dev.ccpocket.app.resources.proj_search
+import dev.ccpocket.app.resources.home_search
 import dev.ccpocket.app.resources.new_task
 import dev.ccpocket.app.resources.cfg_mode_default
 import dev.ccpocket.app.resources.cfg_mode_full
@@ -54,7 +54,7 @@ import dev.ccpocket.app.resources.pair_code_label
 import dev.ccpocket.app.resources.pair_cta
 import dev.ccpocket.app.resources.pair_helper_incomplete
 import dev.ccpocket.app.resources.pair_route_scan
-import dev.ccpocket.app.resources.dir_projects
+import dev.ccpocket.app.resources.sessions_title
 import dev.ccpocket.app.resources.proj_help
 import dev.ccpocket.app.resources.proj_more
 import dev.ccpocket.app.resources.proj_open_any
@@ -218,9 +218,9 @@ class EntryFlowUiTest {
             "…and exactly one control on this screen creates work",
         )
         // the hierarchy: title, then the written machine state, then the work — and the FAB below all of it
-        assertTrue(present(str(Res.string.dir_projects)), "the screen names itself")
+        assertTrue(present(str(Res.string.sessions_title)), "the screen names itself")
         assertTrue(present("alex-macbook", substring = true), "the machine row names the computer")
-        val title = onAllNodes(hasText(str(Res.string.dir_projects))).onFirst().getUnclippedBoundsInRoot()
+        val title = onAllNodes(hasText(str(Res.string.sessions_title))).onFirst().getUnclippedBoundsInRoot()
         val machine = onAllNodes(hasText("alex-macbook", substring = true)).onFirst().getUnclippedBoundsInRoot()
         val fab = target(str(Res.string.new_task))
         assertTrue(machine.top >= title.top, "the machine state sits under the title")
@@ -243,9 +243,9 @@ class EntryFlowUiTest {
         content = { DirectoryScreen(it) },
     ) {
         assertEquals(1, onAllNodes(hasContentDescription(str(Res.string.new_task))).fetchSemanticsNodes().size)
-        assertTrue(present(str(Res.string.dir_projects)), "the title owns row 1 while search is collapsed")
+        assertTrue(present(str(Res.string.sessions_title)), "the title owns row 1 while search is collapsed")
 
-        onAllNodes(hasContentDescription(str(Res.string.proj_search))).onFirst().performClick()
+        onAllNodes(hasContentDescription(str(Res.string.home_search))).onFirst().performClick()
         advanceFrameAndWait()
 
         assertEquals(
@@ -281,10 +281,10 @@ class EntryFlowUiTest {
         baseline(seed = { enterDemo() }, content = { DirectoryScreen(it, onOpenFleet = { fleet++ }) }) {
             // row 1 ends in three page-level controls — search (issue #260, where the always-on filter row
             // went), the computer doorway, and the overflow, in that order out to the edge
-            val search = target(str(Res.string.proj_search))
+            val search = target(str(Res.string.home_search))
             val computers = target(str(Res.string.proj_open_computers))
             val more = target(str(Res.string.proj_more))
-            val title = onAllNodes(hasText(str(Res.string.dir_projects))).onFirst().getUnclippedBoundsInRoot()
+            val title = onAllNodes(hasText(str(Res.string.sessions_title))).onFirst().getUnclippedBoundsInRoot()
             assertTrue(search.left > title.left, "search is on the TRAILING edge, not under the title")
             assertTrue(computers.left.value >= search.right.value - 0.5f, "the computer doorway follows search")
             assertTrue(more.left.value >= computers.right.value - 0.5f, "the overflow is the outermost control")
@@ -333,7 +333,7 @@ class EntryFlowUiTest {
         // its own, and it is the one thing in the header that sits ABOVE the menu panel — the panel hangs
         // from below the title row and reaches ~280dp back across the frame, so a target on row 2 (the
         // machine sentence, Review) can land on a menu row instead of the scrim depending on text metrics.
-        onAllNodes(hasText(str(Res.string.dir_projects))).onFirst().performClick()
+        onAllNodes(hasText(str(Res.string.sessions_title))).onFirst().performClick()
         advanceFrameAndWait()
         assertFalse(present(str(Res.string.proj_settings)), "an outside tap closes the overflow")
         // a category row of the Settings LANDING — unique to that screen, so it proves a route opened
@@ -374,8 +374,8 @@ class EntryFlowUiTest {
         content = { DirectoryScreen(it) },
     ) {
         // everything the header promises is still inside the release frame, just taller
-        assertWithinViewport(str(Res.string.dir_projects))
-        for (cd in listOf(str(Res.string.proj_search), str(Res.string.proj_open_computers), str(Res.string.proj_more))) {
+        assertWithinViewport(str(Res.string.sessions_title))
+        for (cd in listOf(str(Res.string.home_search), str(Res.string.proj_open_computers), str(Res.string.proj_more))) {
             val b = target(cd)
             assertTrue(b.right.value <= W + 0.5f, "\"$cd\" overflows the ${W}pt viewport at ${b.right}")
             assertTrue(b.width.value >= 47.5f && b.height.value >= 47.5f, "\"$cd\" lost its 48dp floor: $b")

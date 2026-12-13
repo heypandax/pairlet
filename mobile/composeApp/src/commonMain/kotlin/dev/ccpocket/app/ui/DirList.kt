@@ -14,10 +14,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import dev.ccpocket.app.data.ALL_AGENTS
 import dev.ccpocket.app.data.FocusSection
+import dev.ccpocket.app.data.HomeSession
+import dev.ccpocket.app.data.messageTime
+import dev.ccpocket.app.data.SessionChoice
+import dev.ccpocket.app.data.hasQuestionEvidence
 import dev.ccpocket.app.data.agentFilterIsAll
-import dev.ccpocket.app.data.focusSection
 import dev.ccpocket.app.data.managedRowKeyOf
+import dev.ccpocket.app.data.recentQuestion
 import dev.ccpocket.app.ui.session.SessionAttention
 import dev.ccpocket.app.ui.session.attentionFor
 import dev.ccpocket.app.ui.session.duplicateTags
@@ -26,6 +31,7 @@ import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.DirectoryEntry
+import dev.ccpocket.protocol.HomeThread
 
 // Project paths arrive in the daemon HOST's native format: Unix "/a/b" OR Windows "C:\a\b". Split on
 // either separator, but rebuild paths with the ORIGINAL separator so equality against DirectoryEntry.path
@@ -276,67 +282,113 @@ internal fun dirEmptyKind(
     else -> DirEmptyKind.NO_PROJECTS // no query, no agent filter, still nothing renderable
 }
 
-/** A shortcut to one open session. Keep its project intact for history, pinning and new sessions. */
+/** Home is a single timeline. Section describes the current status only, never priority. */
 internal data class ProjectSession(
     val project: DirectoryEntry,
     val session: ActiveSession,
     val section: FocusSection,
     val needsAnswer: Boolean,
     val tag: String? = null,
+    val decision: ProjectDecision? = null,
+    val choice: SessionChoice? = null,
+    val closed: Boolean = false,
+    val title: String? = session.title?.trim()?.takeIf { it.isNotEmpty() },
+    val pin: Long = 0,
+    val displayTime: Long? = null,
+    val unread: Boolean = false,
 ) {
-    val key get() = project.path + ":" + managedRowKeyOf(session.agent, session.sessionId)
-    val preview get() = session.progress?.text?.trim()?.takeIf { it.isNotEmpty() && it != session.title }
+    val sessionKey get() = managedRowKeyOf(session.agent, session.sessionId)
+    val key get() = sessionKey
+    val preview: String? get() {
+        val request = decision?.request?.takeIf { title == decision.subject }
+        return (request ?: decision?.question ?: session.progress?.takeIf { it.completed }?.text)
+            ?.trim()?.takeIf { it.isNotEmpty() && it != title }
+    }
 }
 
 internal data class ProjectOverview(
     val projects: List<DirectoryEntry>,
     val pinned: List<DirectoryEntry>,
     val sessions: List<ProjectSession>,
-    val foldable: Int,
 )
 
-/** Both root views show the same shortcuts. Never fold a request, ongoing work, a result or a search hit.
- * Titles and tags are resolved BEFORE searching so narrowing the list cannot change a shortcut's identity. */
+/** Merge by native identity before filtering or searching. A newer message wins over a cached
+ * preview. The live process alone owns running/approval state and never determines order. */
 internal fun projectOverview(
     dirs: List<DirectoryEntry>,
     pinned: List<String>,
     query: String,
     attention: List<SessionAttention>,
     unseen: Set<String>,
+    now: Long = dev.ccpocket.app.epochMillis(),
+    choices: Map<String, SessionChoice> = emptyMap(),
+    agents: Set<AgentKind> = ALL_AGENTS,
+    home: Map<String, HomeSession> = emptyMap(),
+    hidden: Set<HomeThread> = emptySet(),
     possible: (ActiveSession) -> Boolean,
 ): ProjectOverview {
-    val all = dirs.filter { it.open || it.busy }.flatMap { e ->
-        // Pre-array peers only knew Claude. A process without an id is still a project, not a shortcut.
-        val live = e.activeSessions.ifEmpty {
-            listOfNotNull(e.activeSessionId?.let {
-                ActiveSession(it, e.activeSessionTitle, e.executing, e.busy, e.gitBranch)
-            })
+    val byPath = dirs.associateBy { it.path }
+    val rows = linkedMapOf<String, ProjectSession>()
+    fun add(e: DirectoryEntry, s: ActiveSession, closed: Boolean) {
+        val key = managedRowKeyOf(s.agent, s.sessionId)
+        if (s.agent !in agents || key in rows || s.sessionId.isBlank()) return
+        if (hidden.isNotEmpty() && HomeThread(e.path, s.agent, s.sessionId) in hidden) return
+        val saved = home[key]
+        val request = attentionFor(s.sessionId, e.path, attention)
+        val choice = choices[key]
+        val at = maxOf(saved?.at ?: 0L, s.progress?.messageTime() ?: 0L, choice?.later?.at ?: 0L)
+        if (saved?.removedThrough != null && saved.removedThrough >= at && request == null) return
+        val working = s.executing || s.busy || s.childActive
+        val progress = s.progress?.takeIf { it.messageTime() >= at } ?: saved?.preview?.takeIf { it.at >= at }
+        val current = s.copy(title = s.title?.takeIf { it.isNotBlank() } ?: saved?.title, progress = progress)
+        val dismissed = progress != null && choice?.dismissedAt == progress.at
+        val decision = if (request == null && !working) current.recentQuestion(now)?.let { decisionExcerpt(it.text) } else null
+        val unread = !dismissed && current.sessionId in unseen
+        val status = when {
+            request != null -> FocusSection.PENDING
+            working -> FocusSection.WORKING
+            !dismissed && (decision != null || (possible(current) && progress?.text?.let(::hasQuestionEvidence) == true)) &&
+                (choice?.later == null || at > choice.later.at) -> FocusSection.POSSIBLE
+            unread && (choice?.later == null || at > choice.later.at) -> FocusSection.RESULT
+            choice?.later != null -> FocusSection.LATER
+            else -> FocusSection.OPEN
         }
-        live.map { s ->
-            val request = attentionFor(s.sessionId, e.path, attention)
-            val section = focusSection(
-                pending = request != null, possible = possible(s),
-                working = s.executing || s.busy || s.childActive, unseen = s.sessionId in unseen,
-            )
-            ProjectSession(e, s, section, request?.isQuestion == true)
-        }
+        rows[key] = ProjectSession(e, current, status, request?.isQuestion == true, decision = decision,
+            choice = choice, closed = closed, pin = saved?.pin ?: 0,
+            displayTime = at.takeIf { it > 0 }, unread = unread)
     }
-    val tags = duplicateTags(all.map { it.key to it.session.title.orEmpty().trim() })
+    for (e in dirs) {
+        if (!e.open && !e.busy) continue
+        val live = e.activeSessions.ifEmpty {
+            listOfNotNull(e.activeSessionId?.let { ActiveSession(it, e.activeSessionTitle, e.executing, e.busy, e.gitBranch) })
+        }
+        live.forEach { add(e, it, false) }
+    }
+    fun project(path: String) = byPath[path] ?: DirectoryEntry(path, folderName(path), isDir = true)
+    for (saved in home.values) {
+        if (saved.key !in rows) add(project(saved.path), ActiveSession(saved.id, saved.title, agent = saved.agent), true)
+    }
+    for ((key, choice) in choices) {
+        val link = choice.later ?: continue
+        if (key !in rows && key !in home) add(project(link.path), ActiveSession(link.id, link.title, agent = link.agent), true)
+    }
+    val all = rows.values
+    val tags = duplicateTags(all.map { it.key to it.title.orEmpty() })
     val q = query.trim()
     fun matchesProject(e: DirectoryEntry) = e.name.contains(q, true) || e.path.contains(q, true)
-    val sessions = all.map { it.copy(tag = tags[it.key]) }.filter {
-        q.isEmpty() || matchesProject(it.project) || it.session.title?.contains(q, true) == true ||
-            it.preview?.contains(q, true) == true || it.tag?.let { tag -> "#$tag".contains(q, true) } == true
-    }.sortedWith(compareBy<ProjectSession> { it.section }.thenByDescending { it.session.progress?.at ?: 0L })
-    val projects = if (q.isEmpty()) dirs else {
-        val hits = sessions.mapTo(mutableSetOf()) { it.project.path }
-        dirs.filter { it.path in hits || matchesProject(it) }
+    val named = all.map { row ->
+        val title = row.choice?.alias ?: row.suggestTitle(row.key in tags)
+        if (title == row.title) row else row.copy(title = title)
     }
-    // Replacing just one row with a toggle saves almost no room and costs a tap.
-    val foldable = if (q.isNotEmpty()) 0 else minOf(
-        sessions.count { it.section == FocusSection.OPEN }, (sessions.size - 4).coerceAtLeast(0),
-    ).takeIf { it >= 2 } ?: 0
-    return ProjectOverview(projects, pinnedEntries(projects, pinned), sessions, foldable)
+    val displayTags = duplicateTags(named.map { it.key to it.title.orEmpty() })
+    val sessions = named.map { it.copy(tag = displayTags[it.key] ?: tags[it.key]) }.filter {
+        q.isEmpty() || matchesProject(it.project) || it.title?.contains(q, true) == true ||
+            it.session.title?.contains(q, true) == true || it.choice?.later?.title?.contains(q, true) == true ||
+            it.session.agent.name.contains(q, true) || it.session.progress?.text?.contains(q, true) == true ||
+            it.tag?.let { tag -> "#$tag".contains(q, true) } == true
+    }.sortedWith(compareByDescending<ProjectSession> { it.pin }.thenByDescending { it.displayTime ?: 0L }.thenBy { it.key })
+    val projects = if (q.isEmpty()) dirs else dirs.filter(::matchesProject)
+    return ProjectOverview(projects, pinnedEntries(projects, pinned), sessions)
 }
 
 // ── tree browse: a client-side hierarchy over the flat project list ───────────────────────────────
