@@ -652,7 +652,7 @@
     <string name="quota_refresh">Refresh</string>
     <string name="terminal_open">Terminal</string>
     <string name="terminal_title">Terminal</string>
-    <string name="terminal_hint">git status</string>
+    <string name="terminal_hint">e.g. git status</string>
     <string name="terminal_run">Run</string>
     <string name="terminal_clear">Clear</string>
     <string name="terminal_empty">Run a shell command in this session\'s folder to check the environment (e.g. git status, node -v). Each command asks for your approval first.</string>

@@ -652,7 +652,7 @@
     <string name="quota_refresh">刷新</string>
     <string name="terminal_open">终端</string>
     <string name="terminal_title">终端</string>
-    <string name="terminal_hint">git status</string>
+    <string name="terminal_hint">例如 git status</string>
     <string name="terminal_run">运行</string>
     <string name="terminal_clear">清空</string>
     <string name="terminal_empty">在当前会话的目录下运行 shell 命令，查看环境信息（如 git status、node -v）。每条命令都会先征求你的同意。</string>

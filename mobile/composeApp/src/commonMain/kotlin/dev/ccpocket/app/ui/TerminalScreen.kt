@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,8 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -100,23 +102,39 @@ fun TerminalScreen(repo: PocketRepository, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val busy = repo.terminalBusy.value
+            val shape = RoundedCornerShape(12.dp)
             OutlinedTextField(
                 input, { input = it },
-                placeholder = { Text(stringResource(Res.string.terminal_hint), fontFamily = FontFamily.Monospace, fontSize = 13.sp) },
+                placeholder = {
+                    Text(stringResource(Res.string.terminal_hint), color = Tok.tx2, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                },
                 singleLine = true, enabled = !busy,
-                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                textStyle = TextStyle(color = Tok.tx, fontFamily = FontFamily.Monospace, fontSize = 15.sp),
+                shape = shape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    cursorColor = Tok.accent,
+                    focusedBorderColor = Tok.accent,
+                    unfocusedBorderColor = Tok.muted,
+                ),
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            val canRun = input.isNotBlank() && !busy
-            Box(
-                Modifier.height(54.dp).widthIn(min = 64.dp).clip(RoundedCornerShape(12.dp))
-                    .background(if (canRun) Tok.accent else Tok.raised).alpha(if (canRun) 1f else 0.6f)
-                    .clickable(enabled = canRun) { repo.runShell(input); input = "" },
-                contentAlignment = Alignment.Center,
+            Button(
+                onClick = { repo.runShell(input); input = "" },
+                enabled = input.isNotBlank() && !busy,
+                modifier = Modifier.heightIn(min = 56.dp).widthIn(min = 72.dp),
+                shape = shape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    // Both light-theme accents need the deeper shade behind small, light text.
+                    containerColor = if (Tok.current.dark) Tok.accent else Tok.accentPressed,
+                    contentColor = Tok.base,
+                    disabledContainerColor = Tok.raised,
+                    disabledContentColor = Tok.tx2,
+                ),
             ) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Tok.tx2, strokeWidth = 2.dp)
-                else Text(stringResource(Res.string.terminal_run), color = Tok.base, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                else Text(stringResource(Res.string.terminal_run), fontWeight = FontWeight.Bold, fontSize = 15.sp, style = tightCenter(15.sp))
             }
         }
     }
