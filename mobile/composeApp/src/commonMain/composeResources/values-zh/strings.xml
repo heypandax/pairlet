@@ -185,6 +185,14 @@
     <string name="attach_sheet_photo">照片</string>
     <string name="attach_sheet_file">文件</string>
     <string name="attach_sheet_video">视频</string>
+    <string name="attach_take_photo">拍照</string>
+    <string name="attach_record_video">录像</string>
+    <string name="attach_camera_denied">请在系统设置中允许使用相机，录像还需要麦克风权限。</string>
+    <string name="attach_camera_failed">无法完成拍摄，请检查相机或从相册选择。</string>
+    <string name="attach_preparing">正在处理附件…</string>
+    <string name="attach_limit">最多添加 4 张照片和 6 个文件（含视频）。</string>
+    <string name="attach_invalid_file">文件无法读取或超过 200 MB，请移除后重新选择。</string>
+    <string name="attach_upload_on_send">发送时上传 · 单个文件上限 200 MB</string>
     <string name="attach_sheet_caption">文件将复制到该会话的工作区 · 上限 200 MB</string>
     <!-- 视频附件播放器（issue #98） -->
     <string name="video_play">播放</string>
@@ -1422,7 +1430,7 @@
     <string name="pair_install_first">电脑上还没装 Pairlet？先去装</string>
     <string name="pair_help_sub">在线客服，不用登录</string>
 
-    <!-- ── 显式进入的扫码页（唯一会开摄像头的界面） ────────────────── -->
+    <!-- ── 显式进入的扫码页 ────────────────── -->
     <string name="scan_title">扫描二维码</string>
     <string name="scan_unavailable_title">摄像头不可用</string>
     <string name="scan_unavailable_body">Pairlet 无法在这台设备上使用摄像头。配对本来就不需要它。</string>

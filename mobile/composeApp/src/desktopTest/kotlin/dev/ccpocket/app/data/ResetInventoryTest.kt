@@ -558,9 +558,9 @@ class ResetInventoryTest {
             sidePanes.disowned           R R R K K K K K
             sidePanes.openCount          R R R C K K K K
             pendingImages                R R R K R R K R
-            pendingFiles                 R R K K R R K R
-            fileUploadJob                R R K K R R K R
-            fileAckDeadline              R R K K R R K R
+            pendingFiles                 R R R R R R K R
+            fileUploadJob                R R R R R R K R
+            fileAckDeadline              R R R R R R K R
             pendingIdSeq                 K K K K K K K K
             convoId                      R R R R R R R R
             workdir                      R R R K K K K K
@@ -733,6 +733,8 @@ class ResetInventoryTest {
             daemonLeanHistory            R R K K K K K K  # a daemon capability: cleared with the binding, like the row above
             daemonTranscriptRefineAgentsState R R K K K K K K  # voice input v2: the computer's refiners, likewise
             newTaskDraft                 K K K K K K K K
+            newTaskImages                R R R K K K K K
+            newTaskFiles                 R R R K K K K K
             newTaskDir                   K K K K K K K K
             newTaskAgent                 K K K K K K K K
             newTaskError                 K K K K K K K K

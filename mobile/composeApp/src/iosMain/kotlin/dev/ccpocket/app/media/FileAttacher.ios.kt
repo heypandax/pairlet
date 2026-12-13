@@ -30,7 +30,7 @@ internal fun topViewController(): UIViewController? {
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun NSData.toByteArray(): ByteArray {
+internal fun NSData.toByteArray(): ByteArray {
     val size = length.toInt()
     if (size == 0) return ByteArray(0)
     val out = ByteArray(size)
@@ -62,13 +62,16 @@ internal var activePickerDelegate: PickerDelegate? = null
 @OptIn(ExperimentalForeignApi::class)
 internal class PickerDelegate(val onPicked: (List<PickedFile>) -> Unit) : NSObject(), UIDocumentPickerDelegateProtocol {
     override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
-        val files = didPickDocumentsAtURLs.filterIsInstance<NSURL>().mapNotNull { url -> readPickedUrl(url) }
-        if (files.isNotEmpty()) onPicked(files)
+        val files = didPickDocumentsAtURLs.filterIsInstance<NSURL>().map { url ->
+            readPickedUrl(url) ?: unreadableFile(url.lastPathComponent ?: "file")
+        }
+        onPicked(files)
         activePickerDelegate = null
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
         activePickerDelegate = null
+        onPicked(emptyList())
     }
 }
 
@@ -84,6 +87,6 @@ actual fun rememberFileAttacher(onPicked: (List<PickedFile>) -> Unit): () -> Uni
             picker.allowsMultipleSelection = true
             picker.delegate = delegate
             top.presentViewController(picker, animated = true, completion = null)
-        }
+        } else onPicked(emptyList())
     }
 }

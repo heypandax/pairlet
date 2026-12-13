@@ -5,8 +5,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,11 +35,13 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +58,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,7 +71,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.ccpocket.app.data.FileUpState
+import dev.ccpocket.app.data.ImgState
 import dev.ccpocket.app.data.PocketRepository
+import dev.ccpocket.app.resources.attach_invalid_file
+import dev.ccpocket.app.resources.attach_menu
+import dev.ccpocket.app.resources.attach_preparing
+import dev.ccpocket.app.resources.composer_compressing
 import dev.ccpocket.app.resources.Res
 import dev.ccpocket.app.resources.new_task_agent
 import dev.ccpocket.app.resources.new_task_agent_unavailable
@@ -129,10 +142,16 @@ internal fun NewTaskSheet(
     var panel by remember { mutableStateOf(NewTaskPanel.NONE) }
     val busy = repo.newTaskStarting.value
     val draft = repo.newTaskDraft.value
+    val focus = LocalFocusManager.current
+    var preparing by remember { mutableStateOf(false) }
+    val canSend = dir != null && !preparing && repo.canStartTask(draft)
+    val attachmentsOpen = panel == NewTaskPanel.ATTACH
+    val hasAttachments = repo.newTaskImages.isNotEmpty() || repo.newTaskFiles.isNotEmpty()
+    LaunchedEffect(panel) { if (panel != NewTaskPanel.NONE) focus.clearFocus() }
 
     val send = {
         val text = repo.newTaskDraft.value
-        if (text.isNotBlank() && dir != null && !busy) {
+        if (dir != null && !preparing && repo.canStartTask(text)) {
             // The sheet closes on the ATTEMPT, not on delivery. That is what makes "send → you are in the
             // conversation" true without a navigation call: the root router renders the chat the moment
             // convoId lands, and this sheet is already out of the way. A failure re-opens it (the caller
@@ -143,6 +162,12 @@ internal fun NewTaskSheet(
 
     PocketSheet(onDismiss, dropKeyboard = false) {
         Column(Modifier.padding(horizontal = Metric.gutter).padding(bottom = Metric.gap, top = Metric.gapXs)) {
+            key(repo, repo.paired.value?.accountId) {
+                AttachmentPicker(
+                    repo, expanded = attachmentsOpen, newTask = true,
+                    onClose = { panel = NewTaskPanel.NONE }, onPreparing = { preparing = it },
+                )
+            }
             when (panel) {
                 NewTaskPanel.PROJECT -> ProjectPanel(
                     recents = recents,
@@ -158,7 +183,22 @@ internal fun NewTaskSheet(
                     onPick = { repo.newTaskAgent.value = it; panel = NewTaskPanel.NONE },
                     onClose = { panel = NewTaskPanel.NONE },
                 )
-                NewTaskPanel.NONE -> Unit
+                NewTaskPanel.ATTACH -> Unit
+                NewTaskPanel.NONE -> if (hasAttachments) {
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        AttachTray(repo.newTaskImages, repo::removeNewTaskImage)
+                        if (repo.newTaskFiles.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp, end = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                repo.newTaskFiles.forEach { file ->
+                                    PendingFileChip(file, onCancel = { repo.removeNewTaskFile(file.id) }, onRetry = null)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             NewTaskField(
@@ -166,14 +206,24 @@ internal fun NewTaskSheet(
                 enabled = !busy,
                 // the field takes focus only while no picker is over it — otherwise the keyboard fights the
                 // panel for the same bottom inset, the exact wedge PocketSheet's clearFocus exists to avoid
-                autoFocus = panel == NewTaskPanel.NONE,
+                autoFocus = panel == NewTaskPanel.NONE && !preparing,
                 onValueChange = { repo.newTaskDraft.value = it; repo.newTaskError.value = null },
             )
 
             Spacer(Modifier.height(Metric.gapS + 2.dp))
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val attachLabel = stringResource(Res.string.attach_menu)
+                IconButton(
+                    enabled = !busy && !preparing,
+                    onClick = { panel = if (attachmentsOpen) NewTaskPanel.NONE else NewTaskPanel.ATTACH },
+                    modifier = Modifier.size(Metric.touch).testTag("new-task-attach")
+                        .semantics { contentDescription = attachLabel },
+                ) {
+                    AttachPlusGlyph(attachmentsOpen, if (attachmentsOpen || hasAttachments) Tok.accent else Tok.tx2)
+                }
                 TaskChip(
+                    modifier = Modifier.weight(1.16f),
                     // middle-truncated, like the model chip's ids: a project's identity is its head AND its
                     // tail (…-site vs …-server), so a tail-ellipsis would collapse siblings into one label
                     label = dir?.let { midTruncateModel(folderLeaf(it), head = 8, tail = 5) }
@@ -185,20 +235,24 @@ internal fun NewTaskSheet(
                 ) { panel = if (panel == NewTaskPanel.PROJECT) NewTaskPanel.NONE else NewTaskPanel.PROJECT }
                 Spacer(Modifier.width(Metric.gapS))
                 TaskChip(
+                    modifier = Modifier.weight(1f),
                     label = agentName(agent),
                     contentDescription = stringResource(Res.string.new_task_agent),
                     open = panel == NewTaskPanel.AGENT,
                     mono = false,
                     leading = { AgentDot(agent) },
                 ) { panel = if (panel == NewTaskPanel.AGENT) NewTaskPanel.NONE else NewTaskPanel.AGENT }
-                Spacer(Modifier.weight(1f))
-                SendButton(enabled = draft.isNotBlank() && dir != null && !busy, onClick = send)
+                Spacer(Modifier.width(Metric.gapS))
+                SendButton(enabled = canSend, onClick = send)
             }
 
             // ONE inline line, never a dialog: whatever went wrong, the draft is still in the field above it
             // and pressing send again is the fix.
             val status: Pair<Color, String>? = when {
                 busy -> Tok.tx2 to stringResource(Res.string.new_task_opening)
+                preparing -> Tok.tx2 to stringResource(Res.string.attach_preparing)
+                repo.newTaskFiles.any { it.state == FileUpState.Failed } -> Tok.danger to stringResource(Res.string.attach_invalid_file)
+                repo.newTaskImages.any { it.state == ImgState.Compressing } -> Tok.tx2 to stringResource(Res.string.composer_compressing)
                 dir == null -> Tok.warn to stringResource(Res.string.new_task_no_projects)
                 repo.newTaskError.value == PocketRepository.NewTaskError.TIMEOUT ->
                     Tok.danger to stringResource(Res.string.new_task_timeout)
@@ -217,7 +271,7 @@ internal fun NewTaskSheet(
 }
 
 /** Which secondary picker is over the composer. Only one at a time — they share the sheet's upper half. */
-internal enum class NewTaskPanel { NONE, PROJECT, AGENT }
+internal enum class NewTaskPanel { NONE, PROJECT, AGENT, ATTACH }
 
 /** The prompt field: multi-line, self-focusing, and the only place in the sheet that takes text. */
 @Composable
@@ -255,6 +309,7 @@ private fun NewTaskField(value: String, enabled: Boolean, autoFocus: Boolean, on
  */
 @Composable
 private fun TaskChip(
+    modifier: Modifier,
     label: String,
     contentDescription: String,
     open: Boolean,
@@ -266,26 +321,30 @@ private fun TaskChip(
     val chev by animateFloatAsState(if (open) 180f else 0f, label = "taskChipChevron")
     val ink = if (open) Tok.accent else Tok.tx2
     val cd = contentDescription
-    Box(
-        Modifier.sizeIn(minHeight = Metric.touch).clip(RoundedCornerShape(999.dp))
+    BoxWithConstraints(
+        modifier.sizeIn(minHeight = Metric.touch).clip(RoundedCornerShape(999.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = cd },
         contentAlignment = Alignment.Center,
     ) {
+        // Leave the name and chevron legible even beside the attachment button on a 320pt phone.
+        val compact = maxWidth < 92.dp
         Row(
             Modifier.height(30.dp).clip(RoundedCornerShape(999.dp)).background(Tok.raised)
                 .border(Metric.hairline, if (open) Tok.accent else Tok.hair, RoundedCornerShape(999.dp))
-                .padding(start = 9.dp, end = 8.dp),
+                .padding(start = if (compact) 7.dp else 9.dp, end = if (compact) 5.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            leading(ink)
-            Spacer(Modifier.width(6.dp))
+            if (!compact) {
+                leading(ink)
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
                 label, color = ink,
                 fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
                 fontSize = if (mono) 11.sp else 12.sp, fontWeight = FontWeight.Medium, style = tightCenter(if (mono) 11.sp else 12.sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = labelMax),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = labelMax),
             )
             Spacer(Modifier.width(5.dp))
             TaskChevron(if (open) Tok.accent else Tok.muted, Modifier.size(12.dp).rotate(chev))

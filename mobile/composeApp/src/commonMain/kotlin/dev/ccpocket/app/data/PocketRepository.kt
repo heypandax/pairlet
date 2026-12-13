@@ -3400,6 +3400,7 @@ class PocketRepository(
         lastWorkingSessions = emptySet(); lastWorkingDirectories = emptyMap(); unseenSessions.value = emptySet()
         resultsAccount = null; results = SessionResults()
         directories.clear(); sessions.clear(); transcript.clearMessages(); pendingImages.clear(); clearFileUploads(); clearBackgroundJobs()
+        newTaskImages.clear(); newTaskFiles.clear()
         resetHistoryPaging() // #147: the transcript left with messages — so must its cursor
         // …and the recently left sessions with it: every way off this computer comes through here (exit, unpair,
         // a cold switch, add-device, leaving the demo). Keyed per computer anyway; cleared so no transcript of
@@ -3569,6 +3570,8 @@ class PocketRepository(
         autoFocusComposer.value = false
         clearAskQueue()
         transcript.clearMessages(); pendingImages.clear()
+        if (newTaskStarting.value && newTaskFiles.isNotEmpty()) clearFileUploads()
+        newTaskImages.clear(); newTaskFiles.clear()
         resetHistoryPaging() // #147
         // a headless satellite never shows a chat, so its cached sessions would only hold memory — once per
         // satellite in the fleet. Promoting it back opens on a full window, exactly as before the cache
@@ -5267,12 +5270,38 @@ class PocketRepository(
     // deliberately stays OUT of the composer draft collector — see the #256 note on startSessionWithPrompt:
     // a queued prompt landing in a live composer races the target session's own draft restore.)
     val newTaskDraft = mutableStateOf("")
+    // Fast Start has no destination until SessionLive. Never stage its picks in the chat underneath it.
+    val newTaskImages = mutableStateListOf<PendingImage>()
+    val newTaskFiles = mutableStateListOf<PendingFile>()
+
+    fun attachNewTaskImages(raw: List<ByteArray>) {
+        if (!newTaskStarting.value) stageImages(raw, newTaskImages)
+    }
+
+    fun removeNewTaskImage(id: Long) {
+        if (newTaskStarting.value) return
+        newTaskImages.removeAll { it.id == id }
+        revalidatePending(newTaskImages)
+    }
+
+    fun attachNewTaskFiles(picked: List<PickedFile>) {
+        if (!newTaskStarting.value) stageFiles(picked, newTaskFiles)
+    }
+
+    fun removeNewTaskFile(id: Long) {
+        if (!newTaskStarting.value) newTaskFiles.removeAll { it.id == id }
+    }
+
+    fun canStartTask(prompt: String): Boolean =
+        !newTaskStarting.value && (prompt.isNotBlank() || newTaskImages.isNotEmpty() || newTaskFiles.isNotEmpty()) &&
+            newTaskImages.all { it.state == ImgState.Ready } && newTaskFiles.all { it.state == FileUpState.Queued }
+
     /** Chip pick: the project to start in. Null = "not chosen yet", so the sheet prefills from recents. */
     val newTaskDir = mutableStateOf<String?>(null)
     /** Chip pick: the backend. Null = "not chosen yet", so the sheet prefills from [sessionDefaultAgent]. */
     val newTaskAgent = mutableStateOf<AgentKind?>(null)
     val newTaskError = mutableStateOf<NewTaskError?>(null)
-    /** A first prompt is queued and its session hasn't landed — the sheet is closed and the list waits. */
+    /** A first turn is waiting for SessionLive or for the computer to acknowledge its files. */
     val newTaskStarting = mutableStateOf(false)
 
     /**
@@ -5282,10 +5311,10 @@ class PocketRepository(
      * into the chat. Every failure path instead leaves [newTaskDraft] / the two chip picks exactly as the
      * user left them and sets [newTaskError], so re-opening the sheet shows the draft and one inline line.
      *
-     * @return false when nothing was started at all (blank prompt, or one already queued).
+     * @return false when the draft is empty, not ready, or a task is already starting.
      */
     fun startTaskWithPrompt(wd: String, prompt: String, agent: AgentKind, onDelivered: () -> Unit = {}): Boolean {
-        if (prompt.isBlank() || newTaskStarting.value) return false
+        if (!canStartTask(prompt)) return false
         newTaskError.value = null
         newTaskDraft.value = prompt // held until a send actually succeeds; only then is it cleared
         val previousConvo = convoId.value
@@ -5295,13 +5324,21 @@ class PocketRepository(
             newTaskError.value = NewTaskError.OPEN_REFUSED
             return false
         }
+        val generation = openGen
         newTaskStarting.value = true
         scope.launch {
             val live = awaitOpenedConvo(previousConvo)
             when {
                 live == null -> newTaskError.value = NewTaskError.TIMEOUT
-                !live -> newTaskError.value = NewTaskError.OPEN_REFUSED
-                sendPrompt(prompt) -> { newTaskDraft.value = ""; newTaskError.value = null; onDelivered() }
+                !live || generation != openGen -> newTaskError.value = NewTaskError.OPEN_REFUSED
+                deliverNewTask(prompt, generation) -> {
+                    newTaskImages.clear()
+                    newTaskFiles.clear()
+                    newTaskDraft.value = ""
+                    newTaskError.value = null
+                    onDelivered()
+                }
+                generation != openGen || convoId.value == null -> newTaskError.value = NewTaskError.OPEN_REFUSED
                 // gated (degraded session / uploads in flight): the session IS open, but the text is still
                 // held here rather than silently dropped into a turn that never happened
                 else -> newTaskError.value = NewTaskError.SEND_REFUSED
@@ -5313,6 +5350,40 @@ class PocketRepository(
             newTaskStarting.value = false
         }
         return true
+    }
+
+    /** Borrow the live upload queue only after the chosen session opens. The sheet keeps the original
+     *  bytes until the entire first turn succeeds, so a failed receipt never sends a partial prompt. */
+    private suspend fun deliverNewTask(prompt: String, generation: Int): Boolean {
+        val target = convoId.value ?: return false
+        if (pendingImages.isNotEmpty() || pendingFiles.isNotEmpty()) return false
+        val files = newTaskFiles.toList()
+        if (files.isNotEmpty()) {
+            pendingFiles.addAll(files)
+            pumpFileUploads()
+            snapshotFlow {
+                convoId.value != target || pendingFiles.size != files.size ||
+                    pendingFiles.any { it.state == FileUpState.Failed } || !uploadsBusy()
+            }.first { it }
+        }
+        val complete = generation == openGen && convoId.value == target && pendingImages.isEmpty() &&
+            pendingFiles.size == files.size && pendingFiles.withIndex().all { (i, file) ->
+                file.id == files[i].id && file.state == FileUpState.Landed && file.path != null
+            }
+        if (complete && sendPrompt(prompt, includeAttachments = true, firstTurn = true)) {
+            voiceComposerReasonState.value = null
+            return true
+        }
+        // Remove queued siblings before cancelling the active transfer (removePendingFile pumps the queue).
+        files.asReversed().forEach { removePendingFile(it.id) }
+        return false
+    }
+
+    /** Stop the automatic send before removing the chosen file. Keep the other picks for editing. */
+    fun cancelNewTaskFile(id: Long) {
+        if (!newTaskStarting.value || newTaskFiles.none { it.id == id }) return
+        newTaskFiles.asReversed().forEach { removePendingFile(it.id) }
+        newTaskFiles.removeAll { it.id == id }
     }
 
     /** new_session_entry: the chat header's "+" opened the Fast Start sheet — the tap that could start one. Kept
@@ -6708,6 +6779,7 @@ class PocketRepository(
         // A DIFFERENT target still goes through — latest-wins switching is unchanged (#165), and the losing
         // open's late SessionLive is still refused by the #219 identity guard.
         if (openInFlightFor(wd, resumeId) || alreadyOpen(wd, resumeId)) return false
+        if (newTaskStarting.value && newTaskFiles.isNotEmpty()) clearFileUploads()
         // #311: a session can never be in a split column AND the focused chat at once. Focusing one that
         // IS in a column therefore means promote it — whatever the gesture was (sidebar click, promotion,
         // push tap, deep link), because they all funnel through here. The column must let go BEFORE the
@@ -6968,18 +7040,22 @@ class PocketRepository(
 
     /** Stage picked photos: show each as Compressing, downscale/compress off-thread, then budget them. */
     fun attachImages(raw: List<ByteArray>) {
-        val room = MAX_IMAGES - pendingImages.size
+        if (raw.isNotEmpty() && pendingImages.size < MAX_IMAGES) voiceDowngrade(VoiceDowngrade.ComposerChanged)
+        stageImages(raw, pendingImages)
+    }
+
+    private fun stageImages(raw: List<ByteArray>, images: MutableList<PendingImage>) {
+        val room = MAX_IMAGES - images.size
         if (room <= 0) return
-        if (raw.isNotEmpty()) voiceDowngrade(VoiceDowngrade.ComposerChanged) // voice input v2: never sent alongside a dictation
         raw.take(room).forEach { original ->
             val id = pendingIdSeq++
-            pendingImages.add(PendingImage(id, original, ImgState.Compressing))
+            images.add(PendingImage(id, original, ImgState.Compressing))
             scope.launch {
                 val compressed = withContext(Dispatchers.Default) { compressImage(original, IMG_MAX_DIM, IMG_MAX_BYTES) }
-                val i = pendingImages.indexOfFirst { it.id == id }
+                val i = images.indexOfFirst { it.id == id }
                 if (i >= 0) {
-                    pendingImages[i] = PendingImage(id, compressed, ImgState.Ready)
-                    revalidatePending()
+                    images[i] = PendingImage(id, compressed, ImgState.Ready)
+                    revalidatePending(images)
                 }
             }
         }
@@ -6987,7 +7063,7 @@ class PocketRepository(
 
     fun removePendingImage(id: Long) {
         pendingImages.removeAll { it.id == id }
-        revalidatePending() // freeing budget may let a previously-rejected photo back in
+        revalidatePending(pendingImages) // freeing budget may let a previously-rejected photo back in
     }
 
     // ── file uploads into the workspace inbox (issue #90) ────────────────────────────────────
@@ -7004,13 +7080,18 @@ class PocketRepository(
     /** Stage picked files: over-cap picks fail immediately (nothing to stream); the rest queue and
      *  upload ONE at a time — chunks of a 200 MB file must not starve asks/heartbeats on the socket. */
     fun attachFiles(picked: List<PickedFile>) {
-        val room = MAX_FILES - pendingFiles.size
-        if (picked.isNotEmpty() && room > 0) voiceDowngrade(VoiceDowngrade.ComposerChanged) // voice input v2, as for photos
+        if (picked.isNotEmpty() && pendingFiles.size < MAX_FILES) voiceDowngrade(VoiceDowngrade.ComposerChanged)
+        stageFiles(picked, pendingFiles)
+        pumpFileUploads()
+    }
+
+    private fun stageFiles(picked: List<PickedFile>, files: MutableList<PendingFile>) {
+        val room = MAX_FILES - files.size
         picked.take(room.coerceAtLeast(0)).forEach { p ->
             val id = pendingIdSeq++
             val tooBig = p.size > MAX_UPLOAD_BYTES || p.bytes.size > MAX_UPLOAD_BYTES
             val unreadable = !tooBig && p.bytes.isEmpty() && p.size > 0 // picker couldn't load it
-            pendingFiles.add(
+            files.add(
                 when {
                     tooBig -> PendingFile(id, p.name, p.size, ByteArray(0), p.mediaType, FileUpState.Failed, error = "larger than 200 MB")
                     unreadable -> PendingFile(id, p.name, p.size, ByteArray(0), p.mediaType, FileUpState.Failed, error = "couldn't read the file")
@@ -7018,7 +7099,6 @@ class PocketRepository(
                 },
             )
         }
-        pumpFileUploads()
     }
 
     fun removePendingFile(id: Long) {
@@ -7052,6 +7132,8 @@ class PocketRepository(
     @OptIn(ExperimentalEncodingApi::class)
     private fun pumpFileUploads() {
         if (pendingFiles.any { it.state == FileUpState.Uploading }) return
+        // The first turn is atomic. A failed upload aborts the batch before streaming its siblings.
+        if (newTaskStarting.value && pendingFiles.any { it.state == FileUpState.Failed }) return
         val i = pendingFiles.indexOfFirst { it.state == FileUpState.Queued }
         if (i < 0) return
         val f = pendingFiles[i]
@@ -7134,16 +7216,16 @@ class PocketRepository(
     }
 
     /** Mark photos Rejected once their cumulative base64 would exceed [IMAGE_BUDGET_B64] (one frame holds them all). */
-    private fun revalidatePending() {
+    private fun revalidatePending(images: MutableList<PendingImage>) {
         var used = 0
-        for (i in pendingImages.indices) {
-            val img = pendingImages[i]
+        for (i in images.indices) {
+            val img = images[i]
             if (img.state == ImgState.Compressing) continue
             val cost = base64Len(img.bytes.size)
             val ok = used + cost <= IMAGE_BUDGET_B64
             if (ok) used += cost
             val next = if (ok) ImgState.Ready else ImgState.Rejected
-            if (img.state != next) pendingImages[i] = PendingImage(img.id, img.bytes, next)
+            if (img.state != next) images[i] = PendingImage(img.id, img.bytes, next)
         }
     }
 
@@ -7170,7 +7252,8 @@ class PocketRepository(
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    private fun sendPrompt(text: String, includeAttachments: Boolean): Boolean {
+    private fun sendPrompt(text: String, includeAttachments: Boolean, firstTurn: Boolean = false): Boolean {
+        if (!firstTurn && includeAttachments && newTaskStarting.value) return false
         memoHost.onManualSend() // a message of the user's own pauses whatever a memo batch had left to send
         // about to start work whose completion is exactly what a push would announce — a cheap, honest
         // moment to notice that this pairing is not actually registered. Non-blocking: it only enqueues
@@ -7182,7 +7265,8 @@ class PocketRepository(
         // …and for photos still compressing: only Ready photos ride the prompt and the staging list is
         // cleared below, so sending now would deliver the text and silently drop the picture
         if (includeAttachments && imagesCompressing()) return false
-        val ready = if (includeAttachments) pendingImages.filter { it.state == ImgState.Ready }.map { it.bytes } else emptyList()
+        val photos = if (firstTurn) newTaskImages else pendingImages
+        val ready = if (includeAttachments) photos.filter { it.state == ImgState.Ready }.map { it.bytes } else emptyList()
         val landed = if (includeAttachments) pendingFiles.filter { it.state == FileUpState.Landed && it.path != null } else emptyList()
         if (text.isBlank() && ready.isEmpty() && landed.isEmpty()) return false
         // slash commands bypass the gate — /clear and /compact are exactly how a dead session heals
@@ -9222,10 +9306,10 @@ class PocketRepository(
         const val DIRECT_RETRY_COOLDOWN_MS = 60_000L // after a failed direct probe, stay on the relay this long before re-probing
         const val MAX_IMAGES = 4
         const val IMG_MAX_DIM = 1024 // longest side, true 1× pixels
-        const val IMG_MAX_BYTES = 90_000 // per-image compression target (~120 KB base64); lets ~2 share a frame
-        // all attached photos ride in ONE SendPrompt frame; keep their combined base64 under MAX_FRAME (256 KiB)
-        // minus headroom for the JSON wrapper, the prompt text, and E2E framing overhead
-        const val IMAGE_BUDGET_B64 = 240_000
+        const val IMG_MAX_BYTES = 90_000 // per-image compression target (~120 KB base64)
+        // Four photos ride one SendPrompt. Allow 2× the JPEG target and leave the rest of the
+        // 4 MiB wire frame for the prompt, JSON and encryption overhead.
+        const val IMAGE_BUDGET_B64 = 960_000
         fun base64Len(rawBytes: Int) = 4 * ((rawBytes + 2) / 3)
 
         const val LEVEL_WINDOW = 48                  // rolling waveform samples (~4 s at 12 Hz)

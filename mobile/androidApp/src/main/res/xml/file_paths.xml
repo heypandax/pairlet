@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider surface for session-file export (issue #67): ONLY cache/exports/ is sharable. -->
+<!-- Only share exports and individual camera outputs via explicit URI grants. -->
 <paths>
+    <cache-path name="captures" path="captures/" />
     <cache-path name="exports" path="exports/" />
 </paths>

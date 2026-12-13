@@ -185,6 +185,14 @@
     <string name="attach_sheet_photo">Photo</string>
     <string name="attach_sheet_file">File</string>
     <string name="attach_sheet_video">Video</string>
+    <string name="attach_take_photo">Camera</string>
+    <string name="attach_record_video">Record</string>
+    <string name="attach_camera_denied">Allow camera access in Settings. Recording video also needs microphone access.</string>
+    <string name="attach_camera_failed">Could not capture media. Check the camera or choose from your library.</string>
+    <string name="attach_preparing">Preparing attachment…</string>
+    <string name="attach_limit">You can attach up to 4 photos and 6 files, including videos.</string>
+    <string name="attach_invalid_file">File unreadable or larger than 200 MB. Remove it and choose another.</string>
+    <string name="attach_upload_on_send">Files and videos upload to the selected project when you send. Up to 200 MB each.</string>
     <string name="attach_sheet_caption">Files are copied into this session\'s workspace · up to 200 MB</string>
     <!-- video attachment player (issue #98) -->
     <string name="video_play">Play</string>
@@ -1425,7 +1433,7 @@
     <string name="pair_install_first">Don\'t have Pairlet on the computer yet? Install it first</string>
     <string name="pair_help_sub">Support chat, no sign-in</string>
 
-    <!-- ── the explicit scan route (the only camera surface) ────────────────── -->
+    <!-- ── the explicit scan route ────────────────── -->
     <string name="scan_title">Scan QR code</string>
     <string name="scan_unavailable_title">Camera unavailable</string>
     <string name="scan_unavailable_body">Pairlet can\'t use the camera on this device. Pairing does not need it.</string>

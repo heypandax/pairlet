@@ -5,7 +5,7 @@ import androidx.compose.runtime.Composable
 /** Unused on desktop — the desktop composer already accepts video through its AWT dialog + chat-pane
  *  drag-and-drop (desktop/FileInput.kt), the same split the file attacher uses. */
 @Composable
-actual fun rememberVideoAttacher(onPicked: (List<PickedFile>) -> Unit): () -> Unit = {}
+actual fun rememberVideoAttacher(onPicked: (List<PickedFile>) -> Unit): () -> Unit = { onPicked(emptyList()) }
 
 /** The mobile player overlay is never mounted on desktop (the desktop card opens the landed file
  *  directly via the system player). This actual exists only to satisfy the expect; it opens a local

@@ -20,10 +20,10 @@ actual fun rememberVideoAttacher(onPicked: (List<PickedFile>) -> Unit): () -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult onPicked(emptyList())
         scope.launch {
-            val files = withContext(Dispatchers.IO) { uris.mapNotNull { uri -> readPicked(context, uri) } }
-            if (files.isNotEmpty()) onPicked(files)
+            val files = withContext(Dispatchers.IO) { uris.map { uri -> readPicked(context, uri) ?: unreadableFile("video.mp4") } }
+            onPicked(files)
         }
     }
     return remember(launcher) { { launcher.launch(arrayOf("video/*")) } }
