@@ -57,13 +57,13 @@
 		<string>_ccpocket._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Pairlet uses the camera to scan the pairing QR code shown by pairlet pair on your computer.</string>
+	<string>Pairlet uses the camera to scan pairing codes and take photos or videos to attach to messages.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Pairlet uses Face ID to lock the app, so only you can open your sessions and approve tool actions.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pairlet connects to the daemon running on your computer over the local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Pairlet uses the mic to dictate prompts. Audio is transcribed for this message only — nothing is recorded or stored.</string>
+	<string>Pairlet uses the microphone for dictation and to record sound in videos you attach to messages.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Pairlet uses Apple speech recognition to transcribe your dictation so you can speak prompts instead of typing them.</string>
 	<key>UILaunchStoryboardName</key>

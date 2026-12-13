@@ -2,17 +2,28 @@ package dev.ccpocket.app.ui
 
 import androidx.compose.runtime.snapshots.Snapshot
 import dev.ccpocket.app.data.DemoData
+import dev.ccpocket.app.data.ImgState
+import dev.ccpocket.app.data.PendingImage
 import dev.ccpocket.app.data.PocketRepository
+import dev.ccpocket.app.media.PickedFile
+import dev.ccpocket.app.media.unreadableFile
 import dev.ccpocket.app.pairing.PairedDaemon
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.DirectoryEntry
+import dev.ccpocket.protocol.FileChunk
+import dev.ccpocket.protocol.FileUploaded
 import dev.ccpocket.protocol.Frame
+import dev.ccpocket.protocol.MAX_UPLOAD_BYTES
 import dev.ccpocket.protocol.OpenSession
+import dev.ccpocket.protocol.PocketJson
 import dev.ccpocket.protocol.SendPrompt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -102,6 +113,168 @@ class NewTaskStarterTest {
         repo.startTaskWithPrompt(DemoData.LIVE_DIR, "port the picker", AgentKind.CODEX)
 
         assertEquals(AgentKind.CODEX, sent.filterIsInstance<OpenSession>().single().agent)
+    }
+
+    private fun clip() = PickedFile("clip.mov", 3L, byteArrayOf(7, 8, 9), "video/quicktime", "file:///clip.mov")
+
+    @Test
+    fun pickedPhotosAreCompressedCappedAndRemovableBeforeOpening() = runBlocking {
+        // Return the compression jobs to one dispatcher, as on the phone. Unconfined would mutate
+        // the tray on four background threads while this test removes its first thumbnail.
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val repo = PocketRepository(scope)
+            val png = java.io.ByteArrayOutputStream().also {
+                javax.imageio.ImageIO.write(java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", it)
+            }.toByteArray()
+            repo.attachNewTaskImages(List(5) { png })
+            assertEquals(PocketRepository.MAX_IMAGES, repo.newTaskImages.size)
+            val removed = repo.newTaskImages.first().id
+            repo.removeNewTaskImage(removed)
+            withTimeout(5_000) { while (!repo.canStartTask("")) delay(5) }
+            assertTrue(repo.newTaskImages.none { it.id == removed })
+            assertTrue(repo.pendingImages.isEmpty())
+            assertEquals(3, repo.newTaskImages.size)
+            assertTrue(repo.newTaskImages.all { it.bytes.take(2) == listOf(0xff.toByte(), 0xd8.toByte()) })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun unreadableFileCannotSilentlyDropOutOfAMixedFirstTurn() = withRepo(demo = true) { repo, sent ->
+        repo.attachNewTaskFiles(listOf(clip(), unreadableFile("file")))
+        assertFalse(repo.startTaskWithPrompt("/work", "inspect", AgentKind.CLAUDE))
+        assertTrue(sent.isEmpty())
+        repo.removeNewTaskFile(repo.newTaskFiles.last().id)
+        assertTrue(repo.canStartTask("inspect"))
+    }
+
+    @Test
+    fun localUsageDoesNotUploadOrDiscardFirstTurnAttachments() = withRepo(demo = true) { repo, sent ->
+        repo.attachNewTaskFiles(listOf(clip()))
+        repo.newTaskImages.add(PendingImage(8, byteArrayOf(1), ImgState.Ready))
+        assertFalse(repo.startTaskWithPrompt(DemoData.LIVE_DIR, "/usage", AgentKind.CLAUDE))
+        assertEquals(AgentKind.CLAUDE, repo.usageSheetAgent.value)
+        assertTrue(sent.none { it is OpenSession || it is FileChunk || it is SendPrompt })
+        assertEquals("/usage", repo.newTaskDraft.value)
+        assertEquals(1, repo.newTaskImages.size)
+        assertEquals(1, repo.newTaskFiles.size)
+    }
+
+    @Test
+    fun photoOnlyWaitsForCompressionAndIsIsolatedFromTheCurrentChat() = withRepo(demo = true) { repo, sent ->
+        val bytes = byteArrayOf(1, 2, 3)
+        repo.newTaskImages.add(PendingImage(1, bytes, ImgState.Compressing))
+        assertFalse(repo.startTaskWithPrompt(DemoData.LIVE_DIR, "wait", AgentKind.CLAUDE))
+        assertTrue(sent.isEmpty())
+        repo.newTaskImages[0] = PendingImage(1, bytes, ImgState.Ready)
+        assertTrue(repo.pendingImages.isEmpty())
+        assertTrue(repo.startTaskWithPrompt(DemoData.LIVE_DIR, "", AgentKind.CLAUDE))
+        val prompt = sent.filterIsInstance<SendPrompt>().single()
+        assertEquals("AQID", prompt.images.single().base64)
+        assertTrue(repo.newTaskImages.isEmpty())
+    }
+
+    @Test
+    fun videoUploadsOnlyAfterOpenAndFirstTurnWaitsForReceipt() = withRepo(demo = false) { repo, sent ->
+        repo.convoId.value = "old"
+        repo.attachNewTaskFiles(listOf(clip()))
+        repo.newTaskImages.add(PendingImage(8, byteArrayOf(1), ImgState.Ready))
+        assertTrue(repo.pendingFiles.isEmpty())
+        assertTrue(repo.startTaskWithPrompt("/work", "watch", AgentKind.CLAUDE))
+        assertTrue(sent.none { it is FileChunk })
+        repo.convoId.value = "target"
+        waitFor { sent.any { it is FileChunk } }
+        val chunk = sent.filterIsInstance<FileChunk>().single()
+        assertEquals("target", chunk.convoId)
+        assertEquals("clip.mov", chunk.name)
+        assertFalse(PocketJson.encodeToString(Frame.serializer(), chunk).contains("file:///"))
+        assertFalse(repo.sendPrompt("competing send"))
+        assertTrue(sent.none { it is SendPrompt })
+        repo.receiveForTest(FileUploaded("target", chunk.captureId, path = "inbox/clip.mov"))
+        waitFor { !repo.newTaskStarting.value }
+        val prompt = sent.filterIsInstance<SendPrompt>().single()
+        assertEquals("target", prompt.convoId)
+        assertEquals("watch\n\n@inbox/clip.mov", prompt.text)
+        assertEquals(1, prompt.images.size)
+        assertFalse(PocketJson.encodeToString(Frame.serializer(), prompt).contains("file:///"))
+        assertTrue(repo.pendingFiles.isEmpty() && repo.newTaskFiles.isEmpty())
+    }
+
+    @Test
+    fun failedUploadKeepsTheWholeDraftAndNeverSendsJustTheText() = withRepo(demo = false) { repo, sent ->
+        repo.attachNewTaskFiles(listOf(clip(), clip()))
+        repo.startTaskWithPrompt("/work", "watch", AgentKind.CLAUDE)
+        repo.convoId.value = "target"
+        waitFor { sent.any { it is FileChunk } }
+        val chunk = sent.filterIsInstance<FileChunk>().single()
+        repo.receiveForTest(FileUploaded("target", chunk.captureId, ok = false))
+        waitFor { !repo.newTaskStarting.value }
+        assertTrue(sent.none { it is SendPrompt })
+        assertEquals(PocketRepository.NewTaskError.SEND_REFUSED, repo.newTaskError.value)
+        assertEquals("watch", repo.newTaskDraft.value)
+        assertEquals(1, sent.filterIsInstance<FileChunk>().size, "failed first file stops the batch")
+        assertEquals(2, repo.newTaskFiles.size)
+        assertTrue(repo.newTaskFiles.first().bytes.contentEquals(clip().bytes))
+        assertTrue(repo.pendingFiles.isEmpty())
+    }
+
+    @Test
+    fun cancellingOneFileStopsTheAutomaticSendAndKeepsTheRemainingDraft() = withRepo(demo = false) { repo, sent ->
+        repo.attachNewTaskFiles(listOf(clip(), clip()))
+        repo.startTaskWithPrompt("/work", "watch", AgentKind.CLAUDE)
+        repo.convoId.value = "target"
+        waitFor { sent.any { it is FileChunk } }
+        val remainingId = repo.newTaskFiles.last().id
+        repo.cancelNewTaskFile(repo.newTaskFiles.first().id)
+        waitFor { !repo.newTaskStarting.value }
+        assertTrue(sent.none { it is SendPrompt })
+        assertEquals(1, sent.filterIsInstance<FileChunk>().size)
+        assertEquals(remainingId, repo.newTaskFiles.single().id)
+        assertEquals("watch", repo.newTaskDraft.value)
+        assertTrue(repo.pendingFiles.isEmpty())
+    }
+
+    @Test
+    fun disconnectDuringUploadReleasesTheMediaAndIgnoresLateReceipts() = withRepo(demo = false) { repo, sent ->
+        repo.newTaskImages.add(PendingImage(3, byteArrayOf(1), ImgState.Ready))
+        repo.attachNewTaskFiles(listOf(clip()))
+        repo.startTaskWithPrompt("/work", "inspect", AgentKind.CLAUDE)
+        repo.convoId.value = "target"
+        waitFor { sent.any { it is FileChunk } }
+        val chunk = sent.filterIsInstance<FileChunk>().single()
+        repo.disconnect()
+        repo.receiveForTest(FileUploaded("target", chunk.captureId, path = "inbox/clip.mov"))
+        waitFor { !repo.newTaskStarting.value }
+        assertTrue(sent.none { it is SendPrompt })
+        assertTrue(repo.pendingFiles.isEmpty() && repo.newTaskFiles.isEmpty() && repo.newTaskImages.isEmpty())
+    }
+
+    @Test
+    fun switchingDuringUploadCannotDeliverToAnotherConversation() = withRepo(demo = false) { repo, sent ->
+        repo.attachNewTaskFiles(listOf(clip()))
+        repo.startTaskWithPrompt("/work", "", AgentKind.CLAUDE)
+        repo.convoId.value = "target"
+        waitFor { sent.any { it is FileChunk } }
+        val chunk = sent.filterIsInstance<FileChunk>().single()
+        repo.openSession("/other")
+        repo.convoId.value = "elsewhere"
+        repo.receiveForTest(FileUploaded("target", chunk.captureId, path = "inbox/clip.mov"))
+        waitFor { !repo.newTaskStarting.value }
+        assertTrue(sent.none { it is SendPrompt })
+        assertTrue(repo.pendingFiles.isEmpty())
+        repo.demoteToSatellite()
+        assertTrue(repo.newTaskFiles.isEmpty())
+    }
+
+    @Test
+    fun oversizedClipBlocksTheTurnUntilRemoved() = withRepo(demo = true) { repo, sent ->
+        repo.attachNewTaskFiles(listOf(PickedFile("big.mov", MAX_UPLOAD_BYTES + 1L, byteArrayOf(), "video/quicktime")))
+        assertFalse(repo.startTaskWithPrompt("/work", "watch", AgentKind.CLAUDE))
+        assertTrue(sent.isEmpty())
+        repo.removeNewTaskFile(repo.newTaskFiles.single().id)
+        assertTrue(repo.canStartTask("watch"))
     }
 
     // ── refused / failed: the text is always still the user's ────────────────────────────────────────

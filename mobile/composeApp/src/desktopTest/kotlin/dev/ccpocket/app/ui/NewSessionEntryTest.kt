@@ -39,6 +39,12 @@ import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.app.pairing.PairedDaemon
 import dev.ccpocket.app.present
 import dev.ccpocket.app.resources.Res
+import dev.ccpocket.app.resources.attach_menu
+import dev.ccpocket.app.resources.attach_sheet_file
+import dev.ccpocket.app.resources.attach_sheet_video
+import dev.ccpocket.app.resources.attach_sheet_photo
+import dev.ccpocket.app.resources.attach_record_video
+import dev.ccpocket.app.resources.attach_take_photo
 import dev.ccpocket.app.resources.memo_new_session_offline
 import dev.ccpocket.app.resources.new_session_attachments_staged
 import dev.ccpocket.app.resources.new_session_title
@@ -211,6 +217,47 @@ class NewSessionEntryTest {
         mainClock.advanceTimeBy(1_000)
         waitForIdle()
         assertFalse(present(why), "gone by ~4.6s")
+    }
+
+    @Test
+    fun cancelledPickAndUnavailableCameraReleaseTheQuickDraft() = runComposeUiTest {
+        val repo = mountChat("acct-nse-cancel-pick")
+        plus().performClick()
+        onNodeWithTag("new-task-prompt").performTextInput("draft")
+        // The desktop hosts model a cancelled file/video selection and an unavailable camera.
+        for (label in listOf(Res.string.attach_sheet_file, Res.string.attach_sheet_video, Res.string.attach_take_photo)) {
+            onNodeWithTag("new-task-attach").performClick()
+            onNodeWithText(str(label)).performClick()
+            onNodeWithTag("new-task-send").assertIsEnabled()
+            runOnIdle {
+                assertEquals("draft", repo.newTaskDraft.value)
+                assertTrue(repo.newTaskImages.isEmpty() && repo.newTaskFiles.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun bothAttachmentMenusOfferCameraAndFastStartCanSendOnlyAnImage() = runComposeUiTest {
+        val sent = mutableListOf<Frame>()
+        val repo = mountDemoChat("acct-nse-camera", sent)
+        onNodeWithContentDescription(str(Res.string.attach_menu)).performClick()
+        assertPresent(str(Res.string.attach_take_photo))
+        assertPresent(str(Res.string.attach_record_video))
+        onNodeWithContentDescription(str(Res.string.attach_menu)).performClick()
+        plus().performClick()
+        onNodeWithTag("new-task-send").assertIsNotEnabled()
+        onNodeWithTag("new-task-attach").performClick()
+        assertPresent(str(Res.string.attach_sheet_photo))
+        assertPresent(str(Res.string.attach_take_photo))
+        assertPresent(str(Res.string.attach_record_video))
+        onNodeWithTag("new-task-attach").performClick()
+        runOnIdle { repo.newTaskImages.add(PendingImage(9, byteArrayOf(1), ImgState.Ready)) }
+        tapAboveTheSheet()
+        assertTrue(repo.pendingImages.isEmpty())
+        plus().performClick()
+        onNodeWithTag("new-task-send").assertIsEnabled().performClick()
+        waitForIdle()
+        assertEquals(1, sent.filterIsInstance<SendPrompt>().single().images.size)
     }
 
     // ── 4. the sheet: borrowed picks, the quiet line, given back ─────────────────────────────────────

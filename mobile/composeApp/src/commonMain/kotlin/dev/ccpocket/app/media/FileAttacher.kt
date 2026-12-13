@@ -29,6 +29,9 @@ class PickedFile(
 @Composable
 expect fun rememberFileAttacher(onPicked: (List<PickedFile>) -> Unit): () -> Unit
 
+/** Preserve a failed selection as a removable chip. Never submit only the readable part of a task. */
+internal fun unreadableFile(name: String) = PickedFile(name, 1, ByteArray(0), mediaTypeFor(name))
+
 /** Best-effort MIME from the file name — rides [dev.ccpocket.protocol.FileChunk.mediaType]. */
 fun mediaTypeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
     "pdf" -> "application/pdf"

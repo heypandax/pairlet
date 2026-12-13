@@ -8,10 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/**
- * "Picking 3+ photos, only the first two arrive": the per-frame photo budget was sized for the relay's old
- * 256 KiB cap, so two compressed photos used it up and the rest were marked Rejected and left out of the send.
- */
+/** The advertised four-photo limit must fit one encrypted prompt on both composer surfaces. */
 class PhotoBudgetTest {
     @Test
     fun the_attach_limit_of_photos_at_the_compression_target_all_fit_one_frame() {
@@ -21,8 +18,11 @@ class PhotoBudgetTest {
             repeat(PocketRepository.MAX_IMAGES) { i ->
                 repo.pendingImages.add(PendingImage(i.toLong(), ByteArray(PocketRepository.IMG_MAX_BYTES), ImgState.Ready))
             }
+            repo.newTaskImages.addAll(repo.pendingImages)
             repo.removePendingImage(-1) // no-op removal: re-runs the budget pass
+            repo.removeNewTaskImage(-1)
             assertEquals(List(PocketRepository.MAX_IMAGES) { ImgState.Ready }, repo.pendingImages.map { it.state })
+            assertTrue(repo.canStartTask(""))
         } finally { scope.cancel() }
     }
 

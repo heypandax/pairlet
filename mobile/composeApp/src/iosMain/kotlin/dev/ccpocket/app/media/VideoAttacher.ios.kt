@@ -29,7 +29,7 @@ internal var activeVideoPickerDelegate: VideoPickerDelegate? = null
  *  happen inside it. The copy lives in NSTemporaryDirectory and survives the session, which keeps
  *  [PickedFile.localUri] playable via AVPlayer (#98) just like the document picker's asCopy URL. */
 @OptIn(ExperimentalForeignApi::class)
-private fun copyToOwnTemp(url: NSURL): NSURL? {
+internal fun copyToOwnTemp(url: NSURL): NSURL? {
     val name = url.lastPathComponent ?: "video.mov"
     val dir = NSTemporaryDirectory() + "cc-pocket-picked-" + NSUUID().UUIDString
     val ok = NSFileManager.defaultManager.createDirectoryAtPath(
@@ -47,6 +47,7 @@ internal class VideoPickerDelegate(val onPicked: (List<PickedFile>) -> Unit) : N
         val results = didFinishPicking.filterIsInstance<PHPickerResult>()
         if (results.isEmpty()) { // cancelled or nothing picked
             activeVideoPickerDelegate = null
+            onPicked(emptyList())
             return
         }
         // Every loadFileRepresentation callback lands on a background thread; each copies its file
@@ -61,7 +62,7 @@ internal class VideoPickerDelegate(val onPicked: (List<PickedFile>) -> Unit) : N
                 // as an unreadable pick (empty bytes, size > 0 → "couldn't read the file" chip) instead of
                 // dropping it silently — the user otherwise sees the picker close and nothing happen.
                 val picked = url?.let { copyToOwnTemp(it) }?.let { readPickedUrl(it) }
-                    ?: PickedFile(fallbackName, 1, ByteArray(0), mediaTypeFor(fallbackName))
+                    ?: unreadableFile(fallbackName)
                 dispatch_async(dispatch_get_main_queue()) {
                     slots[index] = picked
                     remaining -= 1
@@ -86,13 +87,13 @@ actual fun rememberVideoAttacher(onPicked: (List<PickedFile>) -> Unit): () -> Un
         if (top != null) {
             val config = PHPickerConfiguration()
             config.filter = PHPickerFilter.videosFilter
-            config.selectionLimit = 0 // 0 = no limit (multi-select)
+            config.selectionLimit = dev.ccpocket.app.data.PocketRepository.MAX_FILES.toLong()
             val delegate = VideoPickerDelegate(onPicked)
             activeVideoPickerDelegate = delegate
             val picker = PHPickerViewController(configuration = config)
             picker.delegate = delegate
             top.presentViewController(picker, animated = true, completion = null)
-        }
+        } else onPicked(emptyList())
     }
 }
 

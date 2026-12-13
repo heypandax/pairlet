@@ -28,10 +28,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +64,17 @@ import androidx.compose.ui.unit.sp
 import dev.ccpocket.app.data.FileUpState
 import dev.ccpocket.app.data.PendingFile
 import dev.ccpocket.app.data.SentFile
+import dev.ccpocket.app.data.PocketRepository
+import dev.ccpocket.app.media.CameraResult
+import dev.ccpocket.app.media.CaptureMode
+import dev.ccpocket.app.media.PickedFile
+import dev.ccpocket.app.media.rememberCameraAttacher
+import dev.ccpocket.app.media.rememberFileAttacher
+import dev.ccpocket.app.media.rememberImageAttacher
+import dev.ccpocket.app.media.rememberVideoAttacher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import org.jetbrains.compose.resources.StringResource
 import dev.ccpocket.app.resources.*
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
@@ -330,35 +350,37 @@ fun ChipRing(f: PendingFile, size: androidx.compose.ui.unit.Dp = 30.dp) {
 /** One staged-file chip: ring + middle-truncated name + state caption; ✕ badge cancels/dismisses,
  *  tapping a failed chip retries. Design: 117px wide, 12 radius, danger tint on failure. */
 @Composable
-fun PendingFileChip(f: PendingFile, onCancel: () -> Unit, onRetry: () -> Unit) {
+fun PendingFileChip(f: PendingFile, onCancel: () -> Unit, onRetry: (() -> Unit)?) {
     val failed = f.state == FileUpState.Failed
     val shape = RoundedCornerShape(12.dp)
     Box(Modifier.padding(top = 5.dp, end = 4.dp)) {
         Row(
-            Modifier.width(117.dp).clip(shape)
+            Modifier.width(if (onRetry == null) 136.dp else 117.dp).clip(shape)
                 .background(if (failed) Tok.danger.copy(alpha = 0.08f) else Tok.raised)
                 .border(1.dp, if (failed) Tok.danger.copy(alpha = 0.4f) else Tok.hair, shape)
-                .clickable(enabled = failed) { onRetry() }
+                .clickable(enabled = failed && onRetry != null) { onRetry?.invoke() }
                 .padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ChipRing(f)
+            if (onRetry != null) ChipRing(f) else {
+                Icon(glyphFor(fileGlyphKind(f.name)), null, tint = if (failed) Tok.danger else Tok.tx2, modifier = Modifier.size(22.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(
-                    middleTrunc(f.name),
+                    if (onRetry == null) middleTrunc(f.name, head = 6) else middleTrunc(f.name),
                     color = if (failed) Tok.danger else Tok.tx,
                     fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace,
                     maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
                 )
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if (failed) Icon(RetryGlyph, null, tint = Tok.danger, modifier = Modifier.size(10.dp))
+                    if (failed && onRetry != null) Icon(RetryGlyph, null, tint = Tok.danger, modifier = Modifier.size(10.dp))
                     Text(
                         when (f.state) {
                             FileUpState.Uploading -> "${(f.progress * 100).toInt()}% · ${fmtSize(f.size)}"
-                            FileUpState.Queued -> "${stringResource(Res.string.file_queued)} · ${fmtSize(f.size)}"
+                            FileUpState.Queued -> if (onRetry == null) fmtSize(f.size) else "${stringResource(Res.string.file_queued)} · ${fmtSize(f.size)}"
                             FileUpState.Landed -> "✓ ${fmtSize(f.size)}"
-                            FileUpState.Failed -> stringResource(Res.string.file_retry)
+                            FileUpState.Failed -> if (onRetry == null) fmtSize(f.size) else stringResource(Res.string.file_retry)
                         },
                         color = if (failed) Tok.danger else Tok.muted,
                         fontSize = 10.sp, fontFamily = FontFamily.Monospace, style = tightCenter(10.sp),
@@ -422,21 +444,78 @@ fun PendingFilesStrip(files: List<PendingFile>, onCancel: (Long) -> Unit, onRetr
 
 // ---- attach sheet (anchored above the composer) ----------------------------------------------
 
-/** The composer's attach sheet: Photo / File / Video options + the workspace caption. Video (issue
- *  #98) picks movie files that ride the SAME chunk-upload as any file — they land in the workspace
- *  inbox, not the model message; the row is data-driven so the three sit evenly. */
+/** Keep the launchers mounted when the choices collapse. Discard late results after navigation. */
 @Composable
-fun AttachSheet(onPhoto: () -> Unit, onFile: () -> Unit, onVideo: () -> Unit) {
+internal fun AttachmentPicker(
+    repo: PocketRepository,
+    expanded: Boolean,
+    newTask: Boolean,
+    onClose: () -> Unit,
+    onPreparing: (Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var notice by remember { mutableStateOf<StringResource?>(null) }
+    DisposableEffect(Unit) { onDispose { onPreparing(false) } }
+    val images = if (newTask) repo.newTaskImages else repo.pendingImages
+    val files = if (newTask) repo.newTaskFiles else repo.pendingFiles
+    fun addImages(picked: List<ByteArray>) {
+        if (!scope.isActive || repo.newTaskStarting.value) return
+        if (images.size + picked.size > PocketRepository.MAX_IMAGES) notice = Res.string.attach_limit
+        if (newTask) repo.attachNewTaskImages(picked) else repo.attachImages(picked)
+    }
+    fun addFiles(picked: List<PickedFile>) {
+        if (!scope.isActive) return
+        onPreparing(false)
+        if (repo.newTaskStarting.value || picked.isEmpty()) return
+        if (files.size + picked.size > PocketRepository.MAX_FILES) notice = Res.string.attach_limit
+        if (newTask) repo.attachNewTaskFiles(picked) else repo.attachFiles(picked)
+    }
+    val photo = rememberImageAttacher(::addImages)
+    val file = rememberFileAttacher(::addFiles)
+    val video = rememberVideoAttacher(::addFiles)
+    val camera = rememberCameraAttacher { result ->
+        if (!scope.isActive) return@rememberCameraAttacher
+        if (result !is CameraResult.Video) onPreparing(false)
+        when (result) {
+            is CameraResult.Photo -> addImages(listOf(result.jpeg))
+            is CameraResult.Video -> addFiles(listOf(result.file))
+            CameraResult.PermissionDenied -> notice = Res.string.attach_camera_denied
+            CameraResult.Failed -> notice = Res.string.attach_camera_failed
+            CameraResult.Cancelled -> Unit
+        }
+    }
+    fun launch(image: Boolean, prepare: Boolean = false, action: () -> Unit) {
+        val full = if (image) images.size >= PocketRepository.MAX_IMAGES else files.size >= PocketRepository.MAX_FILES
+        if (full) {
+            notice = Res.string.attach_limit
+            return
+        }
+        notice = null
+        onClose()
+        onPreparing(prepare)
+        action()
+    }
+    notice?.let {
+        LaunchedEffect(it) { delay(5000); notice = null }
+        Text(stringResource(it), color = Tok.warn, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+    }
+    if (!expanded) return
     val shape = RoundedCornerShape(18.dp)
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp)
+        Modifier.fillMaxWidth().padding(horizontal = if (newTask) 0.dp else 12.dp).padding(bottom = 10.dp)
             .clip(shape).background(Tok.surface).border(1.dp, Tok.hair, shape)
             .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 13.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            AttachOption(PhotoOptGlyph, stringResource(Res.string.attach_sheet_photo), Modifier.weight(1f), onPhoto)
-            AttachOption(FileOptGlyph, stringResource(Res.string.attach_sheet_file), Modifier.weight(1f), onFile)
-            AttachOption(VideoOptGlyph, stringResource(Res.string.attach_sheet_video), Modifier.weight(1f), onVideo)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            AttachOption(PhotoOptGlyph, stringResource(Res.string.attach_sheet_photo), Modifier.weight(1f)) { launch(true, action = photo) }
+            AttachOption(Icons.Outlined.PhotoCamera, stringResource(Res.string.attach_take_photo), Modifier.weight(1f)) {
+                launch(true, prepare = true) { camera(CaptureMode.PHOTO) }
+            }
+            AttachOption(VideoOptGlyph, stringResource(Res.string.attach_sheet_video), Modifier.weight(1f)) { launch(false, prepare = true, action = video) }
+            AttachOption(Icons.Outlined.Videocam, stringResource(Res.string.attach_record_video), Modifier.weight(1f)) {
+                launch(false, prepare = true) { camera(CaptureMode.VIDEO) }
+            }
+            AttachOption(FileOptGlyph, stringResource(Res.string.attach_sheet_file), Modifier.weight(1f)) { launch(false, prepare = true, action = file) }
         }
         Row(
             Modifier.padding(top = 12.dp, start = 2.dp),
@@ -445,8 +524,8 @@ fun AttachSheet(onPhoto: () -> Unit, onFile: () -> Unit, onVideo: () -> Unit) {
         ) {
             Icon(InboxGlyph, null, tint = Tok.muted, modifier = Modifier.size(13.dp))
             Text(
-                stringResource(Res.string.attach_sheet_caption),
-                color = Tok.tx2, fontSize = 11.5.sp, lineHeight = 15.sp,
+                stringResource(if (newTask) Res.string.attach_upload_on_send else Res.string.attach_sheet_caption),
+                color = Tok.tx2, style = tightCenter(11.5.sp), lineHeight = 15.sp,
             )
         }
     }
@@ -456,13 +535,13 @@ fun AttachSheet(onPhoto: () -> Unit, onFile: () -> Unit, onVideo: () -> Unit) {
 private fun AttachOption(glyph: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier.height(80.dp).clip(shape).background(Tok.raised).border(1.dp, Tok.hair, shape).clickable { onClick() },
+        modifier.height(68.dp).clip(shape).background(Tok.raised).border(1.dp, Tok.hair, shape).clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(glyph, null, tint = Tok.tx, modifier = Modifier.size(26.dp))
         Spacer(Modifier.height(9.dp))
-        Text(label, color = Tok.tx, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = Tok.tx, style = tightCenter(11.sp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

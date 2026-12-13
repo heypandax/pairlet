@@ -109,6 +109,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -124,9 +125,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.TextUnit
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-import dev.ccpocket.app.media.rememberFileAttacher
-import dev.ccpocket.app.media.rememberImageAttacher
-import dev.ccpocket.app.media.rememberVideoAttacher
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -1694,7 +1692,7 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
                 verticalArrangement = Arrangement.spacedBy(Metric.gap),
             ) {
                 ApprovalQueueFab(count = approvalCount, refreshing = approvalsRefreshing, onClick = onOpenInbox)
-                NewTaskFab { showNewTask = true }
+                NewTaskFab { if (!repo.newTaskStarting.value) showNewTask = true }
             }
         }
         if (showNewTask) NewTaskSheet(
@@ -1703,7 +1701,7 @@ internal fun DirectoryScreen( // internal: the Entry Flow hierarchy is asserted 
             // the picker's pinned bottom row is the SAME doorway the removed standalone row used — one
             // implementation, reached from where the choice is actually being made
             onBrowseOther = { showNewTask = false; openFolderEntry() },
-            onDismiss = { showNewTask = false },
+            onDismiss = { showNewTask = false; if (!repo.newTaskStarting.value) repo.newTaskError.value = null },
         )
         if (showQuota) QuotaSheet(repo) { showQuota = false }
         // Entering the new conversation needs no navigation call: the root router renders ChatScreen the
@@ -2761,13 +2759,18 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
     val closeNewTask = {
         showNewTask = false
         // a send has handed the borrowed picks on: back on delivery, kept beside the held draft on a failure
-        if (!sentFromHere) { lentPicks?.restore(repo); lentPicks = null }
+        if (!sentFromHere) { repo.newTaskError.value = null; lentPicks?.restore(repo); lentPicks = null }
     }
     // The task sent from here settled. Failed while this chat is still on screen (the open landed, the send was
     // refused): reopen the sheet with the draft and the picks as sent — the Projects FAB's rule (#260). A failed OPEN
     // takes the chat away with the hold, and the draft and picks wait in the repository for the next sheet instead.
     LaunchedEffect(sentFromHere, repo.newTaskError.value, repo.newTaskStarting.value) {
-        if (!sentFromHere || repo.newTaskStarting.value) return@LaunchedEffect
+        if (repo.newTaskStarting.value) return@LaunchedEffect
+        // A task launched from Projects can also fail AFTER routing to Chat (e.g. a video upload).
+        if (!sentFromHere) {
+            if (repo.newTaskError.value == PocketRepository.NewTaskError.SEND_REFUSED) showNewTask = true
+            return@LaunchedEffect
+        }
         sentFromHere = false
         if (repo.newTaskError.value != null) showNewTask = true else lentPicks = null
     }
@@ -2851,11 +2854,8 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
         NavBarPadded { WorkflowRunScreen(repo) { repo.closeWorkflow() } }
         return
     }
-    // platform picker resizes/compresses on-device; the repo budgets the picked photos against the 256 KiB frame
-    val launchPicker = rememberImageAttacher { added -> repo.attachImages(added) }
-    val launchFilePicker = rememberFileAttacher { picked -> repo.attachFiles(picked) } // issue #90
-    val launchVideoPicker = rememberVideoAttacher { picked -> repo.attachFiles(picked) } // issue #98 — same upload path, movie-filtered
-    var attachSheet by remember { mutableStateOf(false) } // Photo/File/Video chooser anchored above the composer
+    var attachSheet by remember(composer) { mutableStateOf(false) }
+    var preparingAttachment by remember(composer) { mutableStateOf(false) }
     val listState = listStateForTest ?: rememberLazyListState()
     // stick to the bottom only while the user is there ("pinned"); scrolling up unpins and shows
     // the Jump-to-latest pill instead of yanking the viewport down on every streamed chunk.
@@ -2906,8 +2906,8 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
     // for resumeId == null (never on resume/reattach/fleet-follow); consumed here exactly once.
     val composerFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(repo.convoId.value) {
-        if (repo.convoId.value != null && repo.autoFocusComposer.value && !repo.observing.value) {
+    LaunchedEffect(repo.convoId.value, repo.newTaskStarting.value) {
+        if (!repo.newTaskStarting.value && repo.convoId.value != null && repo.autoFocusComposer.value && !repo.observing.value) {
             repo.autoFocusComposer.value = false
             delay(250) // let the screen land (180ms grace above) before the IME animates in
             composerFocus.requestFocus()
@@ -3084,15 +3084,14 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                 // observing, when "⋯" leaves. Reachability reads the session list's own source for this computer
                 // (repo.phase, its connection badge; NewSessionDock itself takes none), and Ready is the open path's
                 // own line between "may arrive" and "cannot arrive" (#340).
-                val newSessionAvailable = repo.phase.value == ConnPhase.Ready
+                val newSessionAvailable = repo.phase.value == ConnPhase.Ready && !repo.newTaskStarting.value && !preparingAttachment
                 NewSessionHeaderButton(
                     available = newSessionAvailable,
                     onClick = {
                         when {
+                            repo.newTaskStarting.value || preparingAttachment -> repo.noteNewSessionAttachmentsStaged()
                             !newSessionAvailable -> repo.noteNewSessionUnavailable()
-                            // photos/files staged in this composer would ride the new session's first prompt (it is sent
-                            // through the same composer state), so the sheet doesn't open over them. The button keeps its
-                            // look: greying it as attachments come and go would make the header flicker.
+                            // Don't leave this chat while it still owns unsent attachments or an upload.
                             repo.pendingImages.isNotEmpty() || repo.pendingFiles.isNotEmpty() -> repo.noteNewSessionAttachmentsStaged()
                             else -> openNewTask()
                         }
@@ -3408,6 +3407,11 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                 }
             } else if (questionAsk != null && cardOwnsInput) {
                 // composer yields while the card's field has the keyboard
+            } else if (repo.newTaskStarting.value && repo.newTaskFiles.isNotEmpty()) {
+                // The first turn owns this upload queue. A cancellation must stop the whole prompt.
+                Column(Modifier.fillMaxWidth().background(Tok.surface).windowInsetsPadding(WindowInsets.navigationBars)) {
+                    PendingFilesStrip(repo.pendingFiles, onCancel = repo::cancelNewTaskFile, onRetry = {})
+                }
             } else if (repo.observing.value) {
                 val observation = repo.sessionObservation.value
                 if (observation?.readOnly == true) {
@@ -3481,13 +3485,10 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                             atToken?.let { composer.setText(input.substring(0, it.at + 1) + atInsertText(atDir, entry, atSep) + input.substring(it.end)) }
                         }
                     }
-                    // attach sheet (issue #90/#98): Photo keeps the image flow, File opens the document
-                    // picker, Video opens the movie-filtered picker (same chunk-upload into the workspace)
-                    if (attachSheet && !capturing) {
-                        AttachSheet(
-                            onPhoto = { attachSheet = false; launchPicker() },
-                            onFile = { attachSheet = false; launchFilePicker() },
-                            onVideo = { attachSheet = false; launchVideoPicker() },
+                    key(repo, repo.paired.value?.accountId, composer) {
+                        AttachmentPicker(
+                            repo, expanded = attachSheet && !capturing, newTask = false,
+                            onClose = { attachSheet = false }, onPreparing = { preparingAttachment = it },
                         )
                     }
                     PendingFilesStrip(repo.pendingFiles, onCancel = repo::removePendingFile, onRetry = repo::retryPendingFile)
@@ -3638,7 +3639,7 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                                 // running turn at the next tool boundary (verified on 2.1.201).
                                 // a compressing photo holds the send the same way (sendPrompt refuses it): the
                                 // status slot stands in Send's place instead of a Send that does nothing
-                                val sendWaits = uploadsBusy || (compressing && stagedContent)
+                                val sendWaits = preparingAttachment || uploadsBusy || (compressing && stagedContent)
                                 val showSend = stagedContent && !sendWaits
                                 val showStop = repo.streaming.value
                                 ComposerAccessoryLane(
@@ -3652,7 +3653,11 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                                         // name itself — icon-only actions get an accessible name (Chat Master v2).
                                         val attachLabel = stringResource(Res.string.attach_menu)
                                         IconButton(
-                                            onClick = { attachSheet = !attachSheet }, interactionSource = attachInteraction,
+                                            enabled = !preparingAttachment,
+                                            onClick = {
+                                                attachSheet = !attachSheet
+                                                if (attachSheet) focus.clearFocus()
+                                            }, interactionSource = attachInteraction,
                                             modifier = Modifier.size(Metric.touch).semantics { contentDescription = attachLabel },
                                         ) {
                                             AttachPlusGlyph(
@@ -3703,7 +3708,7 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                                                 modifier = actionModifier,
                                             )
                                         } else if (sendWaits) {
-                                            UploadStatusSlot(stringResource(Res.string.composer_compressing), modifier = actionModifier)
+                                            UploadStatusSlot(stringResource(if (preparingAttachment) Res.string.attach_preparing else Res.string.composer_compressing), modifier = actionModifier)
                                         } else if (showSend) {
                                             val sendLabel = stringResource(Res.string.send)
                                             ComposerLaneActionButton(
