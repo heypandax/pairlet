@@ -7,6 +7,8 @@ import com.lark.oapi.core.token.AccessTokenType
 import com.lark.oapi.okhttp.OkHttpClient
 import com.lark.oapi.service.im.v1.model.GetChatReq
 import com.lark.oapi.service.im.v1.model.GetMessageReq
+import com.lark.oapi.service.im.v1.model.ListMessageReq
+import com.lark.oapi.service.im.v1.model.Message
 import com.lark.oapi.service.im.v1.model.GetMessageResourceReq
 import com.lark.oapi.service.im.v1.model.CreateMessageReactionReq
 import com.lark.oapi.service.im.v1.model.CreateMessageReactionReqBody
@@ -14,7 +16,15 @@ import com.lark.oapi.service.im.v1.model.Emoji
 import com.lark.oapi.service.im.v1.model.ReplyMessageReq
 import com.lark.oapi.service.im.v1.model.ReplyMessageReqBody
 import dev.ccpocket.daemon.util.logger
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.addJsonArray
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -28,6 +38,14 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** A fetched Feishu message reduced to the two fields [FeishuMessageText] needs. */
 internal data class FeishuFetchedMessage(val type: String?, val content: String?)
+
+internal data class FeishuTopicTrigger(
+    val messageId: String, val threadId: String?, val rootId: String?, val parentId: String?, val timeMs: Long?,
+)
+
+internal data class FeishuTopicHistory(val text: String, val media: List<FeishuMediaRef>)
+
+internal class FeishuHistoryReadException(val code: Int) : RuntimeException("message.list code=$code")
 
 /** A downloaded message resource (image / video / file bytes) plus what the response said about it. */
 internal class FeishuResource(val bytes: ByteArray, val contentType: String?, val fileName: String?)
@@ -160,15 +178,108 @@ internal class FeishuApiClient(
         response.data?.name
     }
 
-    fun message(messageId: String): FeishuFetchedMessage? = tracked("message.get") {
+    fun message(messageId: String): FeishuFetchedMessage? = messageDetails(messageId)?.let {
+        FeishuFetchedMessage(it.msgType, it.body?.content)
+    }
+
+    private fun messageDetails(messageId: String): Message? = tracked("message.get") {
         requireFeishuId(messageId, "message id")
         val response = client.im().v1().message().get(
             GetMessageReq.newBuilder().messageId(messageId).build(),
         )
         if (!response.success()) throw FeishuApiException("message.get code=${response.code}")
-        response.data?.items?.firstOrNull()?.let { item ->
-            FeishuFetchedMessage(item.msgType, item.body?.content)
+        response.data?.items?.firstOrNull()
+    }
+
+    /** Read only this event's topic, in creation order, stopping before the initiating message. */
+    suspend fun topicHistory(chatId: String, trigger: FeishuTopicTrigger): FeishuTopicHistory {
+        val media = mutableListOf<FeishuMediaRef>()
+        // Keep speaker continuity within this history only. A participant may never have
+        // addressed the bot, so don't include their open_id in the prompt or inbox file.
+        val speakers = mutableMapOf<String, String>()
+        fun line(message: Message): String {
+            if (message.deleted != true) {
+                media += FeishuMediaParser.refs(requireNotNull(message.messageId), message.msgType, message.body?.content)
+            }
+            val speaker = message.sender?.id?.takeIf { it.isNotBlank() }?.let { id ->
+                speakers.getOrPut(id) { "成员${speakers.size + 1}" }
+            } ?: "未知发送者"
+            return historyLine(message, speaker)
         }
+        val anchor = trigger.rootId ?: trigger.parentId
+        val anchorMessage = if (trigger.threadId == null && anchor != null) messageDetails(anchor) else null
+        if (anchorMessage != null) check(anchorMessage.chatId == chatId)
+        val threadId = trigger.threadId ?: anchorMessage?.threadId
+        if (threadId.isNullOrBlank()) {
+            // Ordinary (non-topic) replies have a parent chain but no thread container.
+            val chain = mutableListOf<String>()
+            var chars = 0
+            val seen = mutableSetOf<String>()
+            var parent = trigger.parentId ?: trigger.rootId
+            while (!parent.isNullOrBlank()) {
+                currentCoroutineContext().ensureActive()
+                check(seen.add(parent)) { "cyclic reply chain" }
+                val message = anchorMessage?.takeIf { it.messageId == parent } ?: messageDetails(parent) ?: error("missing parent message")
+                check(message.chatId == chatId)
+                val line = line(message)
+                chars += line.length + 1
+                check(chars <= MAX_HISTORY_CHARS) { "reply chain exceeds inbox capacity" }
+                chain += line
+                parent = message.parentId
+            }
+            trigger.rootId?.takeUnless { it in seen || it == trigger.messageId }?.let { id ->
+                val root = anchorMessage?.takeIf { it.messageId == id } ?: messageDetails(id) ?: error("missing reply root")
+                check(root.chatId == chatId)
+                chain += line(root)
+            }
+            return FeishuTopicHistory(chain.asReversed().joinToString("\n"), media)
+        }
+
+        requireFeishuId(threadId, "thread id")
+        val history = StringBuilder()
+        val seen = mutableSetOf<String>()
+        val cursors = mutableSetOf<String>()
+        var rootId = trigger.rootId
+        var token: String? = null
+        var finished = false
+        while (!finished) {
+            currentCoroutineContext().ensureActive()
+            val page = tracked("message.list") {
+                val req = ListMessageReq.newBuilder().containerIdType("thread").containerId(threadId)
+                    .sortType("ByCreateTimeAsc").pageSize(50)
+                token?.let(req::pageToken)
+                val response = client.im().v1().message().list(req.build())
+                if (!response.success()) throw FeishuHistoryReadException(response.code)
+                response.data ?: error("missing message.list response")
+            }
+            for (msg in page.items.orEmpty()) {
+                check(msg.chatId == chatId)
+                if (rootId == null) rootId = msg.rootId?.takeIf(String::isNotBlank)
+                if (msg.messageId == trigger.messageId ||
+                    (trigger.timeMs != null && (msg.createTime?.toLongOrNull() ?: error("missing create_time")) > trigger.timeMs)
+                ) {
+                    finished = true
+                    break
+                }
+                if (seen.add(requireNotNull(msg.messageId))) history.appendLine(line(msg))
+                check(history.length <= MAX_HISTORY_CHARS) { "topic history exceeds inbox capacity" }
+            }
+            if (finished || page.hasMore != true) break
+            token = page.pageToken
+            check(!token.isNullOrBlank() && cursors.add(token)) { "invalid message.list cursor" }
+        }
+        // Some thread listings contain replies only. Prepend the root once when it was not listed.
+        rootId?.takeUnless { it == trigger.messageId || it in seen }?.let { id ->
+            val root = messageDetails(id) ?: error("missing thread root")
+            check(root.chatId == chatId)
+            history.insert(0, line(root) + "\n")
+        }
+        return FeishuTopicHistory(history.toString().trimEnd(), media)
+    }
+
+    private fun historyLine(message: Message, speaker: String): String {
+        val text = if (message.deleted == true) "[已撤回]" else FeishuMessageText.plainText(message.msgType, message.body?.content)
+        return "$speaker：$text"
     }
 
     /** Lightweight, best-effort receipt used by the group bridge before it starts any real work (#234). */
@@ -186,8 +297,42 @@ internal class FeishuApiClient(
         if (!response.success()) throw FeishuApiException("message.react_typing code=${response.code}")
     }
 
-    fun reply(messageId: String, contentJson: String, inThread: Boolean = false) {
-        replyAs("text", "message.reply", messageId, contentJson, inThread)
+    fun replyText(messageId: String, text: String, inThread: Boolean = false) {
+        val content = buildJsonObject { put("text", text) }
+        replyAs("text", "message.reply", messageId, content.toString(), inThread)
+    }
+
+    fun replyMarkdown(target: FeishuReplyTarget, markdown: String, atUser: String?) {
+        val content = buildJsonObject {
+            putJsonObject("zh_cn") {
+                putJsonArray("content") {
+                    // Feishu requires the md node to occupy its own paragraph. Keeping the mention
+                    // separate also lets a leading heading, table or code fence start at column zero.
+                    if (!atUser.isNullOrBlank()) {
+                        addJsonArray {
+                            addJsonObject {
+                                put("tag", "at")
+                                put("user_id", atUser)
+                            }
+                        }
+                    }
+                    addJsonArray {
+                        addJsonObject {
+                            put("tag", "md")
+                            put("text", markdown)
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            replyAs("post", "message.reply_markdown", target.messageId, content.toString(), target.inThread)
+        } catch (e: FeishuApiException) {
+            // Rich posts have a lower size limit than text. Only retry an explicit size rejection:
+            // after an ambiguous transport failure a second request could post the same answer twice.
+            if (e.code != 230025) throw e
+            replyText(target.messageId, FeishuMention.completionText(atUser, markdown), target.inThread)
+        }
     }
 
     /** Reply an INTERACTIVE card (the `/menu` panel, #247) and return the posted message's own id — the
@@ -213,7 +358,7 @@ internal class FeishuApiClient(
                 .replyMessageReqBody(body.build())
                 .build(),
         )
-        if (!response.success()) throw FeishuApiException("$operation code=${response.code}")
+        if (!response.success()) throw FeishuApiException("$operation code=${response.code}", response.code)
         response.data?.messageId
     }
 
@@ -258,17 +403,22 @@ internal class FeishuApiClient(
             if (timeout) timeouts.incrementAndGet()
             // Operation names and exception classes are enough to diagnose transport health. Avoid response
             // bodies, URLs and exception messages here: SDK failures can echo request material.
+            val detail = when {
+                t is FeishuHistoryReadException -> ", code=${t.code}"
+                timeout -> ", timeout"
+                else -> ""
+            }
             log.warn(
                 "feishu api {} for bridge {} failed after {}ms ({}{})",
                 operation,
                 bridgeName,
                 elapsedMs(started),
                 t.javaClass.simpleName,
-                if (timeout) ", timeout" else "",
+                detail,
             )
             healthLog(
                 "[http] $operation failed after ${elapsedMs(started)}ms " +
-                    "(${t.javaClass.simpleName}${if (timeout) ", timeout" else ""})",
+                    "(${t.javaClass.simpleName}$detail)",
             )
             throw t
         } finally {
@@ -296,9 +446,10 @@ internal class FeishuApiClient(
 
     private fun elapsedMs(started: Long): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
 
-    private class FeishuApiException(message: String) : RuntimeException(message)
+    private class FeishuApiException(message: String, val code: Int? = null) : RuntimeException(message)
 
     private companion object {
+        private const val MAX_HISTORY_CHARS = 16 * 1024 * 1024
         const val CALL_TIMEOUT_MS = 15_000L
         const val DOWNLOAD_TIMEOUT_MS = 300_000L      // a 100 MB video over a slow egress
         const val DOWNLOAD_READ_TIMEOUT_MS = 60_000L  // ...but a stalled socket still fails within a minute

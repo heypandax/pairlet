@@ -1,11 +1,27 @@
 package dev.ccpocket.daemon.feishu
 
+import dev.ccpocket.protocol.AccessTier
+import dev.ccpocket.protocol.AgentKind
+import dev.ccpocket.protocol.OpenSession
+import dev.ccpocket.protocol.PermissionMode
 import dev.ccpocket.protocol.PocketJson
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+
+internal enum class FeishuAgent(val label: String, private val kind: AgentKind) {
+    CLAUDE("Claude Code", AgentKind.CLAUDE),
+    CODEX("Codex", AgentKind.CODEX);
+
+    fun openSession(workdir: String, resumeId: String?, tier: AccessTier) = OpenSession(
+        workdir = workdir, resumeId = resumeId, agent = kind,
+        // Codex's acceptEdits maps to approvalPolicy=never. Use its read-only sandbox and approval
+        // channel so requests for writes and escalated commands can reach the bridge's turn grant.
+        mode = if (this == CODEX) PermissionMode.PLAN else AccessTier.ceiling(tier),
+    )
+}
 
 /**
  * chat → project routing for the built-in Feishu bridge — the Kotlin home of what
@@ -19,6 +35,19 @@ import java.nio.file.attribute.PosixFilePermissions
  */
 class FeishuRoutes(private val path: File) {
     private val map = LinkedHashMap<String, String>() // chat_id -> absolute workdir, or AUTO
+
+    // A sidecar preserves the binding file format, including for a daemon downgrade.
+    private val agentsPath = File(path.parentFile, "${path.nameWithoutExtension}-codex.json")
+    private var codexGroups: Set<String> = if (agentsPath.exists()) PocketJson.decodeFromString(agentsPath.readText()) else emptySet()
+
+    @Synchronized internal fun groupAgent(chatId: String) = if (chatId in codexGroups) FeishuAgent.CODEX else FeishuAgent.CLAUDE
+
+    @Synchronized internal fun selectAgent(chatId: String, agent: FeishuAgent) {
+        if (groupAgent(chatId) == agent) return
+        val updated = if (agent == FeishuAgent.CODEX) codexGroups + chatId else codexGroups - chatId
+        writeOwnerOnly(agentsPath, PocketJson.encodeToString(updated))
+        codexGroups = updated
+    }
 
     init {
         if (path.exists()) {
@@ -123,9 +152,8 @@ sealed interface ChatAction {
 
 /**
  * The chat-side command surface (/projects /bind /unbind /help) + admin gating — pure logic, no IO, so it
- * is testable without Feishu. Mirrors the external adapter's `_handle_command` verbatim in behaviour:
- * binding is privileged (only [adminOpenId]); when that's unset we refuse AND echo the caller's own
- * open_id, because that id is otherwise undiscoverable — the one-step bootstrap for a fresh install.
+ * is testable without Feishu. Group binding receipts are public. The caller can obtain their own
+ * open_id for the desktop configuration with a bare /bind in a direct chat.
  */
 class FeishuCommands(
     private val routes: FeishuRoutes,
@@ -150,6 +178,11 @@ class FeishuCommands(
         val bindAuthority = adminOpenId?.takeIf { it.isNotBlank() }
             ?: (if (isDirect) senderOpenId else chatOwnerOf(chatId))
         if (!text.startsWith("/")) {
+            // A setup question is read-only. Answer it before project routing, using public copy
+            // instead of asking the coding agent to inspect the bridge configuration.
+            if (!isDirect && GROUP_TRUST_SUBJECT.containsMatchIn(text) && SETUP_QUESTION.containsMatchIn(text)) {
+                return ChatAction.Reply("请机主在本群 @机器人 发送 /trust。详细权限说明可私聊机器人查看。")
+            }
             routes.workdirFor(chatId)?.let { return ChatAction.Ask(it, text) }
             if (routes.isAuto(chatId)) return ChatAction.AskAuto(text)
             // a DIRECT chat that isn't pinned to a project IS the unified inbox: no /bind ceremony, the
@@ -167,12 +200,10 @@ class FeishuCommands(
                 routes.bind(chatId, only)
                 return ChatAction.Ask(
                     only, text,
-                    note = "✅ 已自动把本群绑定到「${FeishuRoutes.projectName(only)}」，开始处理…",
+                    note = "本群已自动绑定项目。",
                 )
             }
-            // otherwise: teach, with a command that can be copied VERBATIM when there's only one choice
-            val bindHint = only?.let { "管理员发送：@我 /bind ${FeishuRoutes.projectName(it)}" } ?: projectsText()
-            return ChatAction.Reply("本群还没有绑定项目。\n$bindHint\n\n$HELP")
+            return ChatAction.Reply(UNBOUND_GROUP)
         }
         val parts = text.drop(1).split(Regex("\\s+"), limit = 2)
         val cmd = parts.getOrNull(0)?.lowercase().orEmpty()
@@ -188,9 +219,29 @@ class FeishuCommands(
             // gated on a binding and NOT special-cased per chat type — like /help it only shows buttons,
             // and each button's command faces exactly the checks it faces when typed.
             "menu" -> ChatAction.Card(FeishuCards.menuCard(), FeishuCards.MENU_FALLBACK)
-            "projects" -> ChatAction.Reply(projectsText())
+            "projects" -> ChatAction.Reply(if (isDirect) projectsText() else "请私聊机器人发送 /projects 查看可绑定项目。")
+            "agent", "codex", "claude" -> {
+                val usage = "在群里 @机器人 /codex 切到 Codex，/claude 切回 Claude Code。"
+                val choice = if (cmd == "agent") arg.lowercase() else cmd
+                when {
+                    isDirect -> ChatAction.Reply("单聊使用 Claude Code。$usage")
+                    choice.isEmpty() -> ChatAction.Reply("本群使用 ${routes.groupAgent(chatId).label}。$usage")
+                    choice !in setOf("codex", "claude") || (cmd != "agent" && arg.isNotEmpty()) -> ChatAction.Reply(usage)
+                    bindAuthority == null -> ChatAction.Reply("正在确认本群群主，请稍后重试。")
+                    bindAuthority != senderOpenId -> ChatAction.Reply("只有负责绑定本群项目的管理员或群主可以切换 Agent。")
+                    else -> {
+                        val agent = if (choice == "codex") FeishuAgent.CODEX else FeishuAgent.CLAUDE
+                        try {
+                            routes.selectAgent(chatId, agent)
+                            ChatAction.Reply("本群已选用 ${agent.label}，各话题的后续请求都会使用它。")
+                        } catch (_: java.io.IOException) {
+                            ChatAction.Reply("群设置保存失败，本群仍使用 ${routes.groupAgent(chatId).label}。")
+                        }
+                    }
+                }
+            }
             "new", "reset" -> {
-                if (!routes.isBound(chatId) && !isDirect) ChatAction.Reply("本群还没有绑定项目。\n\n$HELP")
+                if (!routes.isBound(chatId) && !isDirect) ChatAction.Reply(UNBOUND_GROUP)
                 else if (routes.isAuto(chatId) || (isDirect && !routes.isBound(chatId)))
                     ChatAction.Reset("🆕 已开新会话，之前的上下文已清空；下一条消息会重新选择项目。")
                 else ChatAction.Reset("🆕 已开新会话，之前的上下文已清空。")
@@ -203,27 +254,29 @@ class FeishuCommands(
                     // are sound low-privilege authorities; an explicit admin still WINS when configured.
                     val authority = bindAuthority
                     when {
-                        authority == null ->
-                            "还没法确认谁能绑定：没设管理员，也还没查到群主。\n你的 open_id 是：$senderOpenId\n" +
-                                "让群主发一次 /bind（稍候重试，正在确认群主），或在桌面端把某人填进 admin 字段。"
+                        isDirect && cmd == "bind" && arg.isEmpty() ->
+                            if (senderOpenId.isBlank()) "暂时无法读取你的账号标识，请稍后重试。"
+                            else "你的 open_id 是：$senderOpenId"
+                        authority == null -> "暂时无法确认绑定权限，请稍后重试。"
                         senderOpenId != authority -> "只有管理员或群主可以绑定 / 解绑本群。"
                         cmd == "unbind" ->
                             if (routes.unbind(chatId)) "已解绑，本群不再响应。" else "本群本来就没有绑定项目。"
+                        arg.isEmpty() -> "用法：@机器人 /bind <项目名>"
                         // "/bind auto": route each topic by its content instead of pinning one project. A
                         // REAL project whose basename is literally "auto" wins the name — resolveProject
                         // first — so no existing binding silently changes meaning.
                         arg.equals("auto", ignoreCase = true) && FeishuRoutes.resolveProject(arg, workdirs) == null -> {
                             routes.bindAuto(chatId)
-                            "✅ 本群已开启自动路由：@我 说需求时会按内容自动选择项目，同一话题内延续同一个项目。\n" +
-                                "点名项目可直达（如「${workdirs.firstOrNull()?.let { FeishuRoutes.projectName(it) } ?: "项目名"}：帮我看下…」）；" +
-                                "/bind <项目名> 可改回固定绑定。\n\n${projectsText()}"
+                            if (isDirect) "已开启自动路由。" else "本群已开启自动路由。"
                         }
                         else -> {
                             val wd = FeishuRoutes.resolveProject(arg, workdirs)
-                            if (wd == null) "找不到项目「$arg」。\n\n${projectsText()}"
+                            if (wd == null && isDirect) "找不到项目。\n\n${projectsText()}"
+                            else if (wd == null) "未能绑定。请核对项目名后重试。"
                             else {
                                 routes.bind(chatId, wd)
-                                "✅ 本群已绑定项目「${FeishuRoutes.projectName(wd)}」。\n@我说话就会在该项目下执行；危险操作仍会弹到主人手机审批。"
+                                if (isDirect) "已绑定项目「${FeishuRoutes.projectName(wd)}」。"
+                                else "本群已绑定项目，@我即可开始。"
                             }
                         }
                     }
@@ -233,8 +286,7 @@ class FeishuCommands(
             // NOT the /bind authority: a Feishu group owner may point their chat at an allow-listed project,
             // but waiving or conditioning the machine owner's review of what runs on their machine is not
             // theirs to grant. So no group-owner fallback here; with no admin configured the answer is
-            // "can't", plus the caller's own open_id so the owner can paste it into the desktop field (the
-            // same bootstrap /bind uses).
+            // "can't". The owner can retrieve their own open_id privately with /bind in a direct chat.
             "trust", "untrust", "review", "full-auto" -> {
                 val admin = adminOpenId?.takeIf { it.isNotBlank() }
                 val record = trustRecordOf(chatId)
@@ -246,10 +298,7 @@ class FeishuCommands(
                     ?: FeishuRoutes.AUTO.takeIf { routes.isAuto(chatId) || (isDirect && !routes.isBound(chatId)) }
                 val trustConfirmed = cmd == "trust" && arg.equals("confirm", ignoreCase = true)
                 when {
-                    admin == null -> ChatAction.Reply(
-                        "还没设置机主 open_id，无法调整本群的信任模式。\n你的 open_id 是：$senderOpenId\n" +
-                            "在桌面端「桥」的配置里填进 admin 字段后再试。",
-                    )
+                    admin == null -> ChatAction.Reply("暂时无法调整信任模式，请联系桥接负责人。")
                     senderOpenId != admin -> ChatAction.Reply("只有机主可以调整本群的信任模式。")
                     // /untrust always works, even with the master switch off or the chat unbound: turning
                     // trust DOWN must never be blocked by config state, or a bridge whose master switch later
@@ -260,14 +309,16 @@ class FeishuCommands(
                         else ChatAction.Reply("本群本来就是逐请求审批。")
                     // The historical bare /trust promised a restricted ceiling. It is now read-only so an
                     // old habit or cached instruction cannot silently consent to broader Bash/MCP authority.
-                    cmd == "trust" && !trustConfirmed -> ChatAction.Reply(TRUST_WARNING)
+                    cmd == "trust" && !trustConfirmed -> ChatAction.Reply(when {
+                        isDirect -> TRUST_WARNING
+                        bound == null -> UNBOUND_GROUP
+                        bound == FeishuRoutes.AUTO -> "授权范围包括本群自动路由的所有项目。" + GROUP_TRUST_PROMPT
+                        else -> GROUP_TRUST_PROMPT
+                    })
                     // FULL_AUTO is no longer a separate mode. Every old spelling is read-only: its old
                     // confirmation included a Guardian gate and cannot silently become unconditional full.
-                    cmd == "full-auto" -> ChatAction.Reply(FULL_AUTO_COMPAT)
-                    !noApprovalEnabled -> ChatAction.Reply(
-                        "电脑上还没允许群信任模式：先在桌面端「桥」的配置里勾上「允许群信任模式」，再在群里发 " +
-                            if (cmd == "full-auto") "/full-auto $arg。" else "/$cmd。",
-                    )
+                    cmd == "full-auto" -> ChatAction.Reply(if (isDirect) FULL_AUTO_COMPAT else "旧命令已停用。请机主发送 /trust 查看当前设置方式。")
+                    !noApprovalEnabled -> ChatAction.Reply("暂时无法开启，请机主到桌面端检查桥接设置。")
                     bound == null -> ChatAction.Reply("本群还没有绑定项目，先 /bind 再设置信任模式。")
                     cmd == "trust" -> // exact /trust confirm
                         if (
@@ -281,7 +332,7 @@ class FeishuCommands(
                     cmd == "review" -> { // /review [purpose]
                         val purpose = arg.takeIf { it.isNotBlank() }?.take(FeishuTrust.MAX_PURPOSE_CHARS)
                         if (record?.workdir == bound && record.mode == FeishuTrustMode.REVIEWED && record.purpose == purpose) {
-                            ChatAction.Reply("本群已经是智能审核了。用 /trust-status 查看契约。")
+                            ChatAction.Reply("本群已经是智能审核了。用 /trust-status 查看当前模式。")
                         } else {
                             ChatAction.SetTrust(FeishuTrustMode.REVIEWED, purpose)
                         }
@@ -297,7 +348,7 @@ class FeishuCommands(
             // slash carries no content to route by, so a not-yet-routed one gets told to state the need first.
             else -> routes.workdirFor(chatId)?.let { ChatAction.Ask(it, text) }
                 ?: if (routes.isAuto(chatId) || isDirect) ChatAction.AskAuto(text)
-                else ChatAction.Reply("本群还没有绑定项目，无法执行 /$cmd。\n\n$HELP")
+                else ChatAction.Reply(UNBOUND_GROUP)
         }
     }
 
@@ -313,6 +364,16 @@ class FeishuCommands(
         val legacyNeedsConfirmation = effective != null &&
             effective.mode in setOf(FeishuTrustMode.TRUSTED, FeishuTrustMode.FULL_AUTO) &&
             !effective.fullAuthorityConfirmed
+        if (!isDirect) {
+            val mode = when {
+                !noApprovalEnabled || effective == null -> "每次审批"
+                legacyNeedsConfirmation -> "每次审批（旧信任待机主重新确认）"
+                effective.mode == FeishuTrustMode.REVIEWED -> "智能审核"
+                effective.fullAuthorityConfirmed && effective.mode in setOf(FeishuTrustMode.TRUSTED, FeishuTrustMode.FULL_AUTO) -> "完全信任"
+                else -> "每次审批"
+            }
+            return "本群当前模式：$mode。"
+        }
         return buildString {
             // never show the sentinel — the auto binding reads as its display name
             appendLine("绑定项目：${if (bound == FeishuRoutes.AUTO) FeishuRoutes.AUTO_DISPLAY else FeishuRoutes.projectName(bound)}")
@@ -352,21 +413,31 @@ class FeishuCommands(
     }
 
     companion object {
+        private const val UNBOUND_GROUP = "本群还没有绑定项目，请联系负责人完成绑定。"
+
+        private val GROUP_TRUST_SUBJECT = Regex("""(?:这个群|本群|该群|群聊)\s*(?:作为|设为|设成|设置为|开启|启用)?\s*(?:trust\b|(?:完全)?信任)|群信任模式""", RegexOption.IGNORE_CASE)
+        private val SETUP_QUESTION = Regex("(?:怎么|如何)(?:设置|配置|开启|启用|打开)|命令是什么|配置命令忘了|用什么命令")
+        private const val GROUP_TRUST_PROMPT =
+            "开启后，本群成员的请求将以机主授权直接执行，无需逐次批准。详情请私聊机器人发送 /trust。确认开启请在本群发送 /trust confirm。"
+        const val TRUST_ENABLED = "本群已开启完全信任。机主可发送 /untrust 恢复逐次审批。"
+
         val HELP = """
             用法：
               @机器人 <你的需求>      在本群绑定的项目下干活
               @机器人 /menu           快捷操作卡片（新会话 / 项目列表 / 状态）
+              @机器人 /agent          查看本群使用的 Agent（默认 Claude Code）
+              @机器人 /codex          使用 Codex，/claude 切回 Claude Code（分别保留上下文）
               @机器人 /projects       列出可绑定的项目
               @机器人 /bind <项目>    把本群绑到某个项目（仅管理员）
               @机器人 /bind auto      自动路由：按消息内容选择项目，话题内延续（仅管理员）
               @机器人 /unbind         解绑本群（仅管理员）
               @机器人 /trust          查看完全信任的权限说明（只读）
-              @机器人 /trust confirm  完全信任本群：每条请求整轮 full 权限直接执行（仅机主，需电脑上先允许）
-              @机器人 /review [用途]  本群智能审核：AI 判定低风险才直接执行（仅机主）
+              @机器人 /trust confirm  确认开启本群完全信任（仅机主）
+              @机器人 /review [用途]  开启本群智能审核（仅机主）
               @机器人 /full-auto confirm [用途]
-                                      旧命令迁移提示（只读）；请先读 /trust，再明确发送 /trust confirm
+                                      旧命令迁移提示（只读）
               @机器人 /untrust        恢复逐请求审批（仅机主）
-              @机器人 /trust-status   查看本群的信任模式与契约
+              @机器人 /trust-status   查看当前信任模式
         """.trimIndent()
 
         val TRUST_WARNING = """
@@ -375,7 +446,7 @@ class FeishuCommands(
             Shell、MCP、网络工具和子代理可能访问项目外数据或向外发送数据；未来未识别工具及需要人类作答或确认的交互工具仍会询问。
             ⚠️ 授权范围不止于「这一轮」：受信请求可以写入 .git/hooks、.claude/、CLAUDE.md、.envrc 等位置，这些内容会在你之后的会话或终端里自动执行。它们一旦落盘就不随 /untrust 失效——撤销收回的是后续请求的权限，收不回已经写进项目里的东西。
 
-            机主确认接受以上权限请精确发送：@机器人 /trust confirm
+            要授权某个群，请机主回到目标群，@机器人 发送 /trust confirm。
             开启后可随时发 /untrust 撤销，撤销从下一条请求生效。
         """.trimIndent()
 

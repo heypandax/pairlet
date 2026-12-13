@@ -1361,14 +1361,14 @@
     <string name="bridge_feishu_app">Feishu app</string>
     <string name="bridge_feishu_hint">from open.feishu.cn — the bot needs im:message + im:message:send_as_bot (+ im:resource to read images/videos), and event subscription im.message.receive_v1 in long-connection mode</string>
     <string name="bridge_ph_appid">cli_xxx  (App ID)</string>
-    <string name="bridge_ph_admin">your open_id — optional; leave empty and the bot tells you yours</string>
+    <string name="bridge_ph_admin">Optional. Send /bind in a direct chat with the bot to get your open_id</string>
     <string name="bridge_custom_adapter">Custom adapter (optional)</string>
     <string name="bridge_custom_hint">leave empty to use the built-in Feishu adapter — no python needed. Set a script path only to run your own.</string>
     <string name="bridge_bind_hint">After it connects, @mention the bot in a chat and send  /bind &lt;project&gt;  to point that chat at one of these projects.</string>
     <string name="bridge_edit_projects_hint">the directories this bot may open sessions in — add or remove, then Save &amp; restart</string>
     <string name="bridge_adapter_config">Adapter config</string>
     <string name="bridge_none_yet">(nothing yet)</string>
-    <string name="bridge_ph_admin_edit">FEISHU_ADMIN_OPEN_ID — paste the open_id the bot echoed after /bind</string>
+    <string name="bridge_ph_admin_edit">Paste your open_id from /bind in a direct chat with the bot</string>
     <string name="bridge_add_project">+ Add project</string>
     <string name="bridge_owner_bypass">Run MY own messages without approval</string>
     <string name="bridge_owner_bypass_hint_create">Only the open_id above skips approval — full trust, your own machine. Everyone else still asks. Needs your open_id set.</string>

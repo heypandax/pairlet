@@ -51,10 +51,10 @@ Guardian 只回答“当前提示词是否明确符合机主保存的用途，�
 ```
 
 - `/review [用途]`：机主为当前 `(chatId, workdir)` 开启智能审核；空用途使用默认 Trust Contract。
-- `/trust`：只展示新版 full 权限和非沙箱边界，不写状态。
+- `/trust`：群里显示授权后果和确认命令，机主单聊显示完整权限边界。此命令只读。
 - `/trust confirm`：机主知情确认后完全信任当前 `(chatId, workdir)`；之后每条请求直接获得一回合 full。
 - `/untrust`：删除信任记录，恢复逐请求审批。即使总开关关闭或群已换绑，也必须允许机主撤销旧记录。
-- `/trust-status`：任何群成员可查看当前绑定项目、有效模式、REVIEWED 契约和真实权限边界；不得泄露绝对路径。
+- `/trust-status`：群成员仅查看当前有效模式。机主私聊机器人发送 `/trust` 可查阅完整授权说明。
 - `/full-auto`：只返回迁移说明，不改变状态。
 - `/full-auto confirm [用途]`：只显示迁移说明；旧授权包含 Guardian 条件，不能静默改成 unconditional full。
 
@@ -206,7 +206,7 @@ engine 能把经过校验的 chat identity + durable policy 兑换为 in-process
 - `/review [purpose]` 正确持久化、裁剪和幂等；
 - `/untrust` 在总开关关闭、换绑和 stale record 情况下仍可撤销；
 - 所有 `/full-auto*` 命令只读，不写状态，并引导机主重新阅读 `/trust` 后显式 confirm；
-- `/trust-status` 准确披露 full 风险但不泄露绝对路径；
+- `/trust-status` 在群内仅显示有效模式，详细权限说明在机主单聊中查看；
 - v3 `FULL_AUTO -> TRUSTED`、v2 FULL_AUTO fail closed、未知版本 fail closed。
 
 ### REVIEWED

@@ -42,9 +42,9 @@ class FeishuMessageTextTest {
     /** A quoted card (CI / alert bots) must reach the model as its words, not a bare `[卡片]`. */
     @Test
     fun quoted_card_degraded_form_is_read_line_by_line() {
-        val content = """{"title":"iOS 构建失败","elements":[[{"tag":"text","text":"错误："},{"tag":"text","text":"No space left on device"}],[{"tag":"a","text":"查看日志","href":"https://ci.example/job/1?token=abc"}],[{"tag":"at","user_id":"ou_x","user_name":"Panda"},{"tag":"text","text":" 请处理"}],[{"tag":"button","text":"重试"}]]}"""
+        val content = """{"title":"iOS 构建失败","elements":[[{"tag":"text","text":"错误："},{"tag":"text","text":"No space left on device"}],[{"tag":"a","text":"查看日志","href":"https://ci.example/job/1?token=abc"}],[{"tag":"at","user_id":"ou_x","user_name":"ExampleUser"},{"tag":"text","text":" 请处理"}],[{"tag":"button","text":"重试"}]]}"""
         val out = FeishuMessageText.plainText("interactive", content)
-        assertEquals("[卡片]\niOS 构建失败\n错误：No space left on device\n查看日志\n@Panda  请处理\n重试", out)
+        assertEquals("[卡片]\niOS 构建失败\n错误：No space left on device\n查看日志\n@ExampleUser  请处理\n重试", out)
         assertTrue("token=abc" !in out, "link URLs must not leak into the prompt: $out")
     }
 

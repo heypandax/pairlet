@@ -132,16 +132,16 @@ class BridgeGuard(val spec: BridgeSpec) {
         return true
     }
 
-    private companion object {
-        const val MAX_PROMPT_CHARS = 32 * 1024 // §3: prompt ≤ 32KiB — bounds a single trigger's blast radius
-        const val MAX_TRACKED_SESSIONS = 256
-        const val MAX_TRACKED_CONVOS = 256
+    companion object {
+        internal const val MAX_PROMPT_CHARS = 32 * 1024 // §3: prompt ≤ 32KiB — bounds a single trigger's blast radius
+        private const val MAX_TRACKED_SESSIONS = 256
+        private const val MAX_TRACKED_CONVOS = 256
 
-        fun canonical(f: File): String? = runCatching { f.canonicalFile.path }.getOrNull()
+        private fun canonical(f: File): String? = runCatching { f.canonicalFile.path }.getOrNull()
 
         /** True if [child] is [root] itself or a descendant — path-segment aware so `/a/bees` is NOT
          *  under `/a/be` (a raw startsWith would wrongly admit it). */
-        fun underRoot(child: String, root: String): Boolean =
+        private fun underRoot(child: String, root: String): Boolean =
             child == root || child.startsWith(root + File.separator)
     }
 }

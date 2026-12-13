@@ -2,6 +2,11 @@ package dev.ccpocket.daemon.feishu
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -13,9 +18,30 @@ import kotlin.system.measureTimeMillis
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class FeishuApiClientTest {
+    @Test
+    fun `opening context spans thread pages up to the trigger including unmentioned members and the root`() = runBlocking {
+        FakeFeishuServer().use { server ->
+            FeishuApiClient("cli_${UUID.randomUUID()}", "secret", "test", baseUrl = server.baseUrl).use { client ->
+                val trigger = FeishuTopicTrigger("om_now", "omt_test", "om_root", null, 100)
+                val history = client.topicHistory("oc_test", trigger)
+                assertEquals("成员1：root\n成员1：first\n成员2：[图片]", history.text)
+                assertEquals(listOf(FeishuMediaRef("om_b", FeishuMediaKind.IMAGE, "img_b", null, "image")), history.media)
+                assertEquals(2, server.requests.count { it.path == "/open-apis/im/v1/messages" })
+                assertFails { client.topicHistory("oc_other", trigger) }
+                assertEquals("成员1：root", client.topicHistory("oc_test", trigger.copy(threadId = null)).text)
+                assertEquals("", client.topicHistory("oc_test", FeishuTopicTrigger("om_top", null, null, null, 200)).text)
+                val failure = assertFailsWith<FeishuHistoryReadException> {
+                    client.topicHistory("oc_test", trigger.copy(threadId = "omt_denied"))
+                }
+                assertEquals(230027, failure.code)
+            }
+        }
+    }
+
     @Test
     fun `bot chat quote and reply share one bounded SDK transport`() {
         FakeFeishuServer().use { server ->
@@ -37,7 +63,7 @@ class FeishuApiClientTest {
                     client.message("om_quote"),
                 )
                 client.reactTyping("om_reply")
-                client.reply("om_reply", "{\"text\":\"done\"}", inThread = true)
+                client.replyText("om_reply", "done", inThread = true)
 
                 val snapshot = client.snapshot()
                 assertEquals(5, snapshot.calls)
@@ -71,6 +97,49 @@ class FeishuApiClientTest {
             assertEquals(0, closed.idleConnections)
             client.close() // idempotent shutdown: bridge stop/remove can converge here more than once
             assertFails { client.botOpenId() }
+        }
+    }
+
+    @Test
+    fun `completion replies preserve markdown and mention only the group requester`() {
+        val markdown = "## 支付结果\n\n**验证失败**，返回 `VERIFY_FAILED`。\n\n[查看详情](https://example.com)"
+        FakeFeishuServer().use { server ->
+            FeishuApiClient("cli_${UUID.randomUUID()}", "secret", "test", baseUrl = server.baseUrl).use { client ->
+                for (group in listOf(true, false)) {
+                    client.replyMarkdown(FeishuReplyTarget("om_reply", group), markdown, "ou_user".takeIf { group })
+                    val body = Json.parseToJsonElement(server.requests.last().body).jsonObject
+                    assertEquals("post", body["msg_type"]?.jsonPrimitive?.content)
+                    assertEquals(group, body["reply_in_thread"]?.jsonPrimitive?.content == "true")
+                    val post = Json.parseToJsonElement(body.getValue("content").jsonPrimitive.content).jsonObject
+                    val rows = post.getValue("zh_cn").jsonObject.getValue("content").jsonArray
+                    assertEquals(if (group) 2 else 1, rows.size)
+                    if (group) {
+                        val mention = rows.first().jsonArray.single().jsonObject
+                        assertEquals("at", mention["tag"]?.jsonPrimitive?.content)
+                        assertEquals("ou_user", mention["user_id"]?.jsonPrimitive?.content)
+                    }
+                    val md = rows.last().jsonArray.single().jsonObject
+                    assertEquals("md", md["tag"]?.jsonPrimitive?.content)
+                    assertEquals(markdown, md["text"]?.jsonPrimitive?.content)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `explicit oversized post refusal delivers the text in the same thread`() {
+        FakeFeishuServer().use { server ->
+            FeishuApiClient("cli_${UUID.randomUUID()}", "secret", "test", baseUrl = server.baseUrl).use { client ->
+                val target = FeishuReplyTarget("om_large", inThread = true)
+                client.replyMarkdown(target, "完整报告", "ou_user")
+                val attempts = server.requests.filter { it.path.endsWith("/om_large/reply") }
+                    .map { Json.parseToJsonElement(it.body).jsonObject }
+                assertEquals(listOf("post", "text"), attempts.map { it.getValue("msg_type").jsonPrimitive.content })
+                val fallback = attempts.last()
+                assertEquals("true", fallback["reply_in_thread"]?.jsonPrimitive?.content)
+                val content = Json.parseToJsonElement(fallback.getValue("content").jsonPrimitive.content).jsonObject
+                assertEquals(FeishuMention.completionText("ou_user", "完整报告"), content["text"]?.jsonPrimitive?.content)
+            }
         }
     }
 
@@ -156,16 +225,44 @@ class FeishuApiClientTest {
                 }
                 "/open-apis/im/v1/chats/oc_test" ->
                     """{"code":0,"msg":"ok","data":{"owner_id":"ou_owner","owner_id_type":"open_id"}}"""
+                "/open-apis/im/v1/messages/om_root" -> {
+                    val root = message("om_root", "root")
+                    """{"code":0,"data":{"items":[$root]}}"""
+                }
+                "/open-apis/im/v1/messages" -> {
+                    val query = exchange.requestURI.query
+                    if ("container_id=omt_denied" in query) {
+                        """{"code":230027,"msg":"lack of necessary permissions"}"""
+                    } else if ("container_id_type=thread" !in query || "container_id=omt_test" !in query) {
+                        """{"code":400}"""
+                    } else if ("page_token=next" in query) {
+                        val items = listOf(message("om_a", "first"), message("om_b", "img_b", "image", sender = "ou_b"),
+                            message("om_now", "current"), message("om_after", "later"))
+                        """{"code":0,"data":{"has_more":false,"items":[${items.joinToString(",")}]}}"""
+                    } else {
+                        """{"code":0,"data":{"has_more":true,"page_token":"next","items":[${message("om_a", "first")}]}}"""
+                    }
+                }
                 "/open-apis/im/v1/messages/om_quote" ->
                     """{"code":0,"msg":"ok","data":{"items":[{"message_id":"om_quote","msg_type":"text","body":{"content":"{\"text\":\"quoted\"}"}}]}}"""
                 "/open-apis/im/v1/messages/om_reply/reactions" ->
                     """{"code":0,"msg":"ok","data":{"reaction_id":"reaction-test","reaction_type":{"emoji_type":"Typing"}}}"""
+                "/open-apis/im/v1/messages/om_large/reply" -> {
+                    if (Json.parseToJsonElement(requests.last().body).jsonObject["msg_type"]?.jsonPrimitive?.content == "post") {
+                        """{"code":230025,"msg":"content too long"}"""
+                    } else {
+                        """{"code":0,"data":{"message_id":"om_done"}}"""
+                    }
+                }
                 "/open-apis/im/v1/messages/om_reply/reply" ->
                     """{"code":0,"msg":"ok","data":{"message_id":"om_done"}}"""
                 else -> """{"code":404,"msg":"unexpected ${exchange.requestURI.path}"}"""
             }
             respond(exchange, if (body.contains("\"code\":404")) 404 else 200, body)
         }
+
+        private fun message(id: String, text: String, type: String = "text", sender: String = "ou_a") =
+            """{"message_id":"$id","chat_id":"oc_test","create_time":"99","sender":{"id":"$sender"},"msg_type":"$type","body":{"content":"{\"${if (type == "image") "image_key" else "text"}\":\"$text\"}"}}"""
 
         private fun delayBot(exchange: HttpExchange): Boolean {
             if (botDelayMs <= 0) return true

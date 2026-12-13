@@ -14,7 +14,6 @@ import dev.ccpocket.daemon.bridge.BridgeSpec
 import dev.ccpocket.daemon.bridge.BridgeVerdict
 import dev.ccpocket.daemon.bridge.InProcessBridgeEngine
 import dev.ccpocket.daemon.util.logger
-import dev.ccpocket.protocol.AccessTier
 import dev.ccpocket.protocol.Frame
 import dev.ccpocket.protocol.OpenSession
 import dev.ccpocket.protocol.PermissionAsk
@@ -37,14 +36,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-
-/** Pure chat-facing receipt kept outside the engine so the broad TRUSTED promise has regression tests. */
-internal fun trustedEnabledReply(projectName: String): String =
-    "✅ 已完全信任「$projectName」：群成员的每条请求会获得整轮 full 权限，不经 Guardian，也不再逐工具等待机主批准。\n" +
-        "本轮可运行未被确定性规则拦截的 Bash、MCP、网络工具和子代理，可能访问项目外数据或向外发送数据。\n" +
-        "需要人类作答或确认的交互工具仍会询问；授权在每轮结束时撤销，由下一条受信请求重新取得。\n" +
-        "⚠️ 受信请求可写入 .git/hooks、.claude/、CLAUDE.md、.envrc 等位置，这些内容会在你之后的会话或终端里自动执行，不随 /untrust 失效。\n" +
-        "换绑到别的项目会自动失效；随时 /untrust 撤销，撤销从下一条请求生效。"
 
 /**
  * The irreversible in-process bridge teardown sequence, isolated so its late-handler boundary can be
@@ -236,17 +227,18 @@ class FeishuEngine internal constructor(
     // conversation state: one conversation per direct chat, or per group TOPIC (#234) — see onMessage.
     // convo -> session survives idle-reap so a later message in the same topic resumes with full context.
     private val mutex = Mutex()
-    private val convoByKey = LruMap<String>(TOPIC_STATE_MAX) { key, convoId -> evictConversation(key, convoId) }
-    // the workdir each key's convo was opened against. A /bind can move a chat to another project mid-life,
-    // and the chat's key still maps to the OLD project's convo — reusing/resuming it would keep sending
-    // prompts to the old workdir (the "rebind took no effect until restart/​/new" bug). openOrReuse compares
-    // this against the now-requested workdir and, on a mismatch, opens CLEAN instead of reusing or resuming.
-    private val keyWorkdir = LruMap<String>(TOPIC_STATE_MAX)
+    // Routing belongs to the topic. Native session IDs belong to a single agent in that topic.
+    private data class TopicSessions(
+        val workdir: String,
+        val byAgent: MutableMap<FeishuAgent, String> = mutableMapOf(),
+        val historyDelivered: MutableSet<FeishuAgent> = mutableSetOf(),
+    )
+    private val topics = LruMap<TopicSessions>(TOPIC_STATE_MAX) { _, topic -> topic.byAgent.values.forEach(::evictConversation) }
     // a DIRECT unified-inbox chat's CURRENT project (chatId -> workdir) — the continuation bias: a
     // follow-up with no routing signal stays here, an explicit/clear other-project request switches. /new
-    // clears it. In-memory like keyWorkdir: a daemon restart just means the next message re-routes.
+    // clears it. In-memory like topics: a daemon restart just means the next message re-routes.
     private val activeProject = HashMap<String, String>()
-    // convoId -> Claude session id. Normally reaped together with its conversation key (see
+    // convoId -> native agent session id. Normally reaped together with its conversation key (see
     // [evictConversation]), but an open that TIMED OUT never got recorded under any key, so this one is
     // bounded on its own too — an evicted entry just means the next message opens clean instead of resuming.
     private val sessionOf = LruMap<String>(TOPIC_STATE_MAX)
@@ -290,19 +282,16 @@ class FeishuEngine internal constructor(
         }
     }
 
-    /** A conversation key aged out of [convoByKey]: drop everything else that key owned. */
-    private fun evictConversation(key: String, convoId: String) {
+    private fun evictConversation(convoId: String) {
         sessionOf.remove(convoId)
         replySlots.remove(convoId)
         pendingAsk.remove(convoId)
-        keyWorkdir.remove(key)
     }
 
-    /** Forget one conversation key outright (`/new`). Returns true when a live mapping actually went away —
-     *  that's what lets a top-level `/new` report how much it really cleared. Caller holds [mutex]. */
+    /** Reset the whole topic, including both agents, and count it once for a group-wide reset. */
     private fun forgetConversation(key: String): Boolean {
-        val convoId = convoByKey.remove(key) ?: run { keyWorkdir.remove(key); return false }
-        evictConversation(key, convoId)
+        val topic = topics.remove(key) ?: return false
+        topic.byAgent.values.forEach(::evictConversation)
         return true
     }
 
@@ -643,8 +632,7 @@ class FeishuEngine internal constructor(
      * Requirement 2: prepend the QUOTED message (and, when distinct, the thread ROOT) ahead of the user's
      * own line, so Claude sees the original text the reply points at rather than a bare one-liner. Returns
      * [prompt] unchanged when there's nothing to quote or the fetch fails/isn't permitted — a quote is
-     * additive context, never a gate: its absence must not block the turn. Full-thread history is a bounded
-     * follow-up; MVP carries the direct parent plus the root anchor (two gets at most).
+     * additive context, never a gate: its absence must not block the turn. Topic history is added separately on the first delivered natural-language turn.
      */
     private suspend fun withQuotedContext(
         prompt: String,
@@ -801,6 +789,10 @@ class FeishuEngine internal constructor(
                     // 这条是在话题**里面**说的，还是在群的顶层新起的一条？只有话题锚点来自飞书（thread/root）
                     // 时才算话题内；否则这条消息自己就是话题的开头。顶层 /new 的语义靠它区分（#265）。
                     inTopic = isGroup && !(threadId.isNullOrBlank() && rootId.isNullOrBlank()),
+                    historyTrigger = if (isGroup && !text.startsWith("/")) FeishuTopicTrigger(
+                        replyMessageId, threadId?.takeIf(String::isNotBlank), rootId?.takeIf(String::isNotBlank),
+                        parentId?.takeIf(String::isNotBlank), msg.createTime?.toLongOrNull(),
+                    ) else null,
                     parentId = parentId,
                     rootId = rootId,
                     quoteOnly = quoteOnly,
@@ -940,6 +932,7 @@ class FeishuEngine internal constructor(
         val parentId: String? = null,
         val rootId: String? = null,
         val quoteOnly: Boolean = false,
+        val historyTrigger: FeishuTopicTrigger? = null,
         /** images / videos this line itself carries (rich-text post) plus, in a direct chat, the ones the
          *  sender sent on their own just before — quoted attachments are added when the quote is read */
         val media: List<FeishuTurnMedia> = emptyList(),
@@ -959,10 +952,11 @@ class FeishuEngine internal constructor(
         // a labelled block so the two "quote unreadable → answer and stop" exits stay early returns without
         // reindenting the dispatch they sit in (they used to return from onMessage's launch)
         run {
-            val dispatch = policyGate.withPolicy(chatId) {
+            val (dispatch, agent) = policyGate.withPolicy(chatId) {
                 val resolved = commands.handle(text, chatId, sender, isDirect = !isGroup)
-                if (resolved is ChatAction.SetTrust) applyTrustMutation(resolved, chatId, isDirect = !isGroup)
+                val result = if (resolved is ChatAction.SetTrust) applyTrustMutation(resolved, chatId, isDirect = !isGroup)
                 else PolicyDispatch(resolved)
+                result to if (isGroup) routes.groupAgent(chatId) else FeishuAgent.CLAUDE
             }
             dispatch.trustAudit?.let { what ->
                 logLine("[trust] $what")
@@ -1021,7 +1015,7 @@ class FeishuEngine internal constructor(
                 // racing it inside the same workdir. ask() posts its OWN reply (inline, or late via onFrame
                 // after an approval), so we only surface a hard failure to open/drive the turn.
                 executionLock(line, convoKey).withLock {
-                    runCatching { ask(convoKey, chatId, isGroup, action.workdir, turn.text, replyTo, sender, ownerTurn, media = turn.media) }
+                    runCatching { ask(agent, convoKey, chatId, isGroup, action.workdir, turn.text, replyTo, sender, ownerTurn, media = turn.media, historyTrigger = line.historyTrigger) }
                         .onFailure { e ->
                             log.warn("feishu turn failed: ${e.message}")
                             reply(replyTo, "⚠️ 出错了：${e.message}")
@@ -1043,7 +1037,7 @@ class FeishuEngine internal constructor(
                     executionLock(line, convoKey).withLock {
                         when (val route = resolveAutoRoute(convoKey, chatId, prompt, slashPassThrough)) {
                             is AutoRoute.Unrouted -> reply(replyTo, route.hint)
-                            is AutoRoute.Routed -> runAutoTurn(convoKey, chatId, isGroup = true, route, prompt, replyTo, sender, ownerTurn, text, turn.media)
+                            is AutoRoute.Routed -> runAutoTurn(agent, convoKey, chatId, isGroup = true, route, prompt, replyTo, sender, ownerTurn, text, turn.media, line.historyTrigger)
                         }
                     }
                 } else {
@@ -1055,7 +1049,7 @@ class FeishuEngine internal constructor(
                         is AutoRoute.Routed -> {
                             val key = FeishuThreading.directProjectKey(chatId, route.workdir, ownerTurn)
                             executionLock(line, key).withLock {
-                                runAutoTurn(key, chatId, isGroup = false, route, prompt, replyTo, sender, ownerTurn, text, turn.media)
+                                runAutoTurn(agent, key, chatId, isGroup = false, route, prompt, replyTo, sender, ownerTurn, text, turn.media)
                             }
                         }
                     }
@@ -1100,8 +1094,8 @@ class FeishuEngine internal constructor(
             owner.withLock {
                 mutex.withLock {
                     val prefix = FeishuThreading.topicKeyPrefix(chatId)
-                    // snapshot first: forgetConversation mutates both maps underneath us
-                    val doomed = (convoByKey.keys + keyWorkdir.keys).filter { it.startsWith(prefix) }.toSet()
+                    // Snapshot the keys before removing topics.
+                    val doomed = topics.keys.filter { it.startsWith(prefix) }
                     doomed.count { forgetConversation(it) }
                 }
             }
@@ -1148,7 +1142,7 @@ class FeishuEngine internal constructor(
 
     /**
      * Which project does this topic's request belong to? Resolution ladder, cheapest first:
-     *  1. STICKY — the topic already picked a project (keyWorkdir survives idle-reap); keep it while the
+     *  1. STICKY — the topic already picked a project (the topic survives idle-reap); keep it while the
      *     chat's binding still covers it. /new clears the key, so the next message re-routes.
      *  2. a bare slash pass-through carries no content to route by → teach instead of guessing;
      *  3. DETERMINISTIC — the message names exactly one allow-listed project;
@@ -1159,6 +1153,7 @@ class FeishuEngine internal constructor(
     /** The shared tail of an auto-routed request: routing receipt, log line, and the turn itself —
      *  identical for a group topic and a direct-inbox conversation once the workdir is decided. */
     private suspend fun runAutoTurn(
+        agent: FeishuAgent,
         key: String,
         chatId: String,
         isGroup: Boolean,
@@ -1169,12 +1164,13 @@ class FeishuEngine internal constructor(
         ownerTurn: Boolean,
         text: String,
         media: List<FeishuTurnMedia> = emptyList(),
+        historyTrigger: FeishuTopicTrigger? = null,
     ) {
         // the routing receipt posts NOW — a wrong pick must be visible before minutes of work
         route.note?.let { reply(replyTo, it) }
         logLine("[chat] ${FeishuRoutes.projectName(route.workdir)}（自动路由）← $chatId: ${text.take(80)}")
         runCatching {
-            ask(key, chatId, isGroup, route.workdir, prompt, replyTo, sender, ownerTurn, autoRouted = true, media = media)
+            ask(agent, key, chatId, isGroup, route.workdir, prompt, replyTo, sender, ownerTurn, autoRouted = true, media = media, historyTrigger = historyTrigger)
         }.onFailure { e ->
             log.warn("feishu turn failed: ${e.message}")
             reply(replyTo, "⚠️ 出错了：${e.message}")
@@ -1187,7 +1183,7 @@ class FeishuEngine internal constructor(
         prompt: String,
         slashPassThrough: Boolean,
     ): AutoRoute {
-        mutex.withLock { keyWorkdir[convoKey] }
+        mutex.withLock { topics[convoKey]?.workdir }
             ?.takeIf { routes.coversWorkdir(chatId, it, spec.workdirs) }
             ?.let { return AutoRoute.Routed(it, note = null) }
         if (slashPassThrough) {
@@ -1197,7 +1193,7 @@ class FeishuEngine internal constructor(
             )
         }
         ProjectRoutePolicy.mentionedProject(prompt, spec.workdirs)?.let { wd ->
-            return AutoRoute.Routed(wd, note = "📌 已路由到「${FeishuRoutes.projectName(wd)}」（本话题内延续；/new 可重新选择）")
+            return AutoRoute.Routed(wd, note = "已选择项目，开始处理。")
         }
         spec.workdirs.singleOrNull()?.let { return AutoRoute.Routed(it, note = null) }
         val candidates = spec.workdirs.map { ProjectCandidate(FeishuRoutes.projectName(it), projectSummary(it)) }
@@ -1210,10 +1206,10 @@ class FeishuEngine internal constructor(
             logLine("[route] ${FeishuRoutes.projectName(wd)} ← $chatId（${"%.2f".format(result.confidence)}：${result.reason.take(60)}）")
             return AutoRoute.Routed(
                 wd,
-                note = "📌 已自动路由到「${FeishuRoutes.projectName(wd)}」（本话题内延续；选错了发 /new 后点名项目重试）",
+                note = "已选择项目，开始处理。",
             )
         }
-        return AutoRoute.Unrouted(unroutableHint())
+        return AutoRoute.Unrouted("请在需求中写明项目名后重发。")
     }
 
     /**
@@ -1334,7 +1330,7 @@ class FeishuEngine internal constructor(
                 ChatAction.Ignore,
                 trustReply = when (action.mode) {
                     FeishuTrustMode.TRUSTED, FeishuTrustMode.FULL_AUTO -> "本群已经是完全信任了。"
-                    FeishuTrustMode.REVIEWED -> "本群已经是智能审核了。用 /trust-status 查看契约。"
+                    FeishuTrustMode.REVIEWED -> "本群已经是智能审核了。用 /trust-status 查看当前模式。"
                     FeishuTrustMode.UNTRUSTED -> "本群本来就是逐请求审批。"
                 },
             )
@@ -1354,36 +1350,52 @@ class FeishuEngine internal constructor(
                 }
                 val confirmation = when (action.mode) {
                     FeishuTrustMode.TRUSTED, FeishuTrustMode.FULL_AUTO ->
-                        trustedEnabledReply(trustProjectDisplay(wd!!))
+                        FeishuCommands.TRUST_ENABLED
                     FeishuTrustMode.REVIEWED ->
-                        "✅ 本群已对「${trustProjectDisplay(wd!!)}」开启智能审核：每条请求先由 AI 判断是否符合群用途且低风险，" +
-                            "通过的直接执行（仅限项目内的受限工具），其余仍会发机主审批。\n" +
-                            "契约：${action.purpose ?: FeishuTrust.DEFAULT_CONTRACT}\n" +
-                            "换绑到别的项目会自动失效；/trust-status 查看，/untrust 收回。"
+                        "已开启智能审核。"
                     FeishuTrustMode.UNTRUSTED ->
-                        "✅ 已恢复逐请求审批：从下一次请求起，本群每次请求都会先发到机主手机。" +
-                            "已经交给代理执行的当前一轮不会被中途撤销；如需停止，请在 cc-pocket 会话中点停止。"
+                        "已恢复逐次审批，从下一条请求起生效。"
                 }
                 PolicyDispatch(ChatAction.Ignore, trustReply = confirmation, trustAudit = what)
             }
         }
     }
 
-    private fun reply(target: FeishuReplyTarget, text: String) {
+    private fun reply(target: FeishuReplyTarget, text: String, markdown: Boolean = false, atUser: String? = null) {
         // last-ditch outbound scrub: a read of a secret file is auto-allowed (read-only, no phone prompt),
         // so its contents can ride the reply into the group — redact obvious credentials here. Applied at
         // the single reply choke point, so it also catches an error string that echoed file content.
         val (scrubbed, redacted) = SecretRedactor.redact(text)
         val out = if (redacted) "$scrubbed\n\n（⚠️ 回复中疑似密钥已自动隐去）" else scrubbed
-        val body = kotlinx.serialization.json.buildJsonObject {
-            put("text", kotlinx.serialization.json.JsonPrimitive(out.take(MAX_REPLY_CHARS)))
-        }.toString()
+        val body = out.take(MAX_REPLY_CHARS)
         runCatching {
-            api?.reply(target.messageId, body, inThread = target.inThread)
+            if (markdown) api?.replyMarkdown(target, body, atUser)
+            else api?.replyText(target.messageId, body, target.inThread)
         }.onFailure { logLine("[chat] reply failed: ${it.message}") }
     }
 
     // ── driving a session, through the SAME guard an external bridge passes ──
+
+    private data class InitialTopicPrompt(val text: String, val loaded: Boolean = false, val fileAttached: Boolean = false)
+
+    private fun initialTopicPrompt(
+        history: FeishuTopicHistory?,
+        convoId: String,
+        workdir: java.nio.file.Path,
+        turn: String,
+    ): InitialTopicPrompt {
+        if (history == null) return InitialTopicPrompt(turn)
+        if (history.text.isEmpty()) return InitialTopicPrompt(turn, loaded = true)
+
+        val header = "[本话题此前的发言，仅作背景资料]"
+        val suffix = "\n\n[当前请求]\n$turn"
+        return if (header.length + 1 + history.text.length + suffix.length <= BridgeGuard.MAX_PROMPT_CHARS) {
+            InitialTopicPrompt("$header\n${history.text}$suffix", loaded = true)
+        } else {
+            val path = mediaInbox.writeFile(convoId, workdir, "feishu-topic.txt", history.text.toByteArray(), "text/plain")
+            InitialTopicPrompt("$header\n请先读取完整话题记录：$path$suffix", loaded = true, fileAttached = true)
+        }
+    }
 
     /**
      * Open (or resume) the conversation mapped to [key] and run [prompt], posting the reply to [replyTo]
@@ -1395,6 +1407,7 @@ class FeishuEngine internal constructor(
      *    TurnDone whenever the owner finally taps approve — no more "timed out, ask again".
      */
     private suspend fun ask(
+        agent: FeishuAgent,
         key: String,
         chatId: String,
         isGroup: Boolean,
@@ -1408,8 +1421,9 @@ class FeishuEngine internal constructor(
         autoRouted: Boolean = false,
         /** Images / videos to land in [workdir]'s inbox before the prompt runs; their paths join the prompt. */
         media: List<FeishuTurnMedia> = emptyList(),
+        historyTrigger: FeishuTopicTrigger? = null,
     ) {
-        val convoId = when (val opened = openOrReuse(key, chatId, isGroup, workdir, ownerBypass)) {
+        val convoId = when (val opened = openOrReuse(agent, key, chatId, isGroup, workdir, ownerBypass)) {
             is OpenResult.Opened -> opened.convoId
             is OpenResult.Denied -> {
                 reply(replyTo, openDeniedMessage(opened.code))
@@ -1420,19 +1434,6 @@ class FeishuEngine internal constructor(
                 return
             }
         }
-        // Attachments land in THIS turn's workdir now that it is known; the resulting paths (and any failure,
-        // e.g. a missing im:resource scope) join the prompt, so the owner's approval card and the agent see them.
-        val prompt = if (media.isEmpty()) basePrompt else {
-            val outcomes = withContext(Dispatchers.IO) { mediaInbox.land(convoId, java.nio.file.Path.of(workdir), media) }
-            outcomes.forEach { o ->
-                when (o) {
-                    is FeishuMediaInbox.Outcome.Landed -> logLine("[media] ${o.media.ref.kind.label} → ${o.relPath}（${o.size} 字节）")
-                    is FeishuMediaInbox.Outcome.Failed -> logLine("[media] ${o.media.ref.kind.label}下载失败：${o.reason}")
-                }
-            }
-            basePrompt + "\n\n" + FeishuMediaInbox.promptBlock(outcomes, media.size - outcomes.size)
-        }
-
         // Once a prompt reaches the agent, its eventual TurnDone/PocketError schedules release. Every earlier
         // return (prompt rejected, owner denied/timed out, freshly-approved send failed) releases here instead.
         var awaitingTerminalFrame = false
@@ -1441,6 +1442,42 @@ class FeishuEngine internal constructor(
         var mySlot: ReplySlot? = null
         var displacedSlot: ReplySlot? = null
         try {
+            var historyWarning: String? = null
+            val topic = if (historyTrigger != null && mutex.withLock { agent !in topics[key]?.historyDelivered.orEmpty() }) {
+                try {
+                    withContext(Dispatchers.IO) { checkNotNull(api).topicHistory(chatId, historyTrigger) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    historyWarning = if (e is FeishuHistoryReadException && e.code == 230027) {
+                        "机器人缺少群消息读取权限 im:message.group_msg。请应用管理员在飞书开放平台开通并发布版本，生效后在本话题再 @ 我即可。"
+                    } else {
+                        "暂时无法读取本话题历史。"
+                    }
+                    reply(replyTo, "⚠️ $historyWarning 本次仅使用当前消息和可读取的引用。")
+                    null
+                }
+            } else null
+
+            val attachments = (media + topic?.media.orEmpty().map { FeishuTurnMedia(it, FeishuMediaOrigin.TOPIC_HISTORY) })
+                .distinctBy { it.ref.messageId to it.ref.key }
+            val cwd = java.nio.file.Path.of(workdir)
+            val turnText = buildString {
+                historyWarning?.let { appendLine("[话题历史未载入：$it]") }
+                append(basePrompt)
+                if (attachments.isNotEmpty()) {
+                    val outcomes = mediaInbox.land(convoId, cwd, attachments)
+                    outcomes.forEach { o ->
+                        when (o) {
+                            is FeishuMediaInbox.Outcome.Landed -> logLine("[media] ${o.media.ref.kind.label} → ${o.relPath}（${o.size} 字节）")
+                            is FeishuMediaInbox.Outcome.Failed -> logLine("[media] ${o.media.ref.kind.label}下载失败：${o.reason}")
+                        }
+                    }
+                    append("\n\n").append(FeishuMediaInbox.promptBlock(outcomes, attachments.size - outcomes.size))
+                }
+            }
+            val history = initialTopicPrompt(topic, convoId, cwd, turnText)
+            val prompt = history.text
             // issue #285：为这条请求铸一个 promptId。它随 SendPrompt 进入会话的 prompt 账本，回复槽记住它，
             // 归属门（onFrame 的 TurnDone 分支）凭消费凭证把「遗留轮次的终态帧」和「这条请求的结果」分开。
             val promptId = java.util.UUID.randomUUID().toString()
@@ -1471,9 +1508,9 @@ class FeishuEngine internal constructor(
             // /untrust, rebind or contract edit that landed while the model was thinking voids the pass.
             // The Guardian reads TEXT only; an image or video it cannot see may carry instructions of its own,
             // so a request with attachments never auto-runs on a review pass — it goes to the owner's card.
-            val attachmentsBypassReview = media.isNotEmpty() && !ownerBypass && noApprovalEnabled && snapshot.mode == FeishuTrustMode.REVIEWED
-            if (attachmentsBypassReview) logLine("[review] 请求带图片/视频附件，审查器看不到附件内容——转机主审批")
-            val review = if (!ownerBypass && noApprovalEnabled && snapshot.mode == FeishuTrustMode.REVIEWED && media.isEmpty()) {
+            val attachmentsBypassReview = (attachments.isNotEmpty() || history.fileAttached) && !ownerBypass && noApprovalEnabled && snapshot.mode == FeishuTrustMode.REVIEWED
+            if (attachmentsBypassReview) logLine("[review] 请求带本地附件，审查器看不到附件内容——转机主审批")
+            val review = if (!ownerBypass && noApprovalEnabled && snapshot.mode == FeishuTrustMode.REVIEWED && attachments.isEmpty() && !history.fileAttached) {
                 reviewPreflight.evaluate(
                     snapshot, vetted.text, FeishuRoutes.projectName(workdir), senderOpenId, replyTo.messageId,
                 ) {
@@ -1497,6 +1534,7 @@ class FeishuEngine internal constructor(
             // a one-off card and gains full execution authority only for the resulting turn.
             if (!ownerBypass && !trusted && !reviewedAuto) {
                 val preview = buildString {
+                    appendLine("Agent：${agent.label}")
                     appendLine("发起人：${senderOpenId.ifBlank { "未知飞书用户" }}")
                     appendLine("项目：${FeishuRoutes.projectName(workdir)}")
                     appendLine()
@@ -1596,6 +1634,9 @@ class FeishuEngine internal constructor(
                 )
                 return
             }
+            if (history.loaded) mutex.withLock {
+                topics[key]?.takeIf { it.byAgent[agent] == convoId }?.historyDelivered?.add(agent)
+            }
             awaitingTerminalFrame = true
             preserveLateReply = true
             // fast path first: most turns finish in seconds and never nudge
@@ -1651,7 +1692,7 @@ class FeishuEngine internal constructor(
     private suspend fun postTurn(convoId: String, text: String) {
         val slot = mutex.withLock { replySlots[convoId]?.takeIf { !it.done }?.also { it.done = true } } ?: return
         // #284: 这里是轮次终态的唯一发帖口（成功文本 / ⚠️ 错误 / 空轮说明），所以 @ 只可能拼在这一帖上。
-        reply(slot.target, FeishuMention.completionText(slot.atUser, text))
+        reply(slot.target, text, markdown = true, atUser = slot.atUser)
     }
 
     // 空文本如实说明状态而不是含糊的「(无回复)」（issue #285 诚实分型）：归属门保证走到这里的终态帧确属
@@ -1661,31 +1702,25 @@ class FeishuEngine internal constructor(
             ?: "ℹ️ 这轮已执行完成，但没有产生文字回复。"
 
     private suspend fun openOrReuse(
+        agent: FeishuAgent,
         key: String,
         chatId: String,
         isGroup: Boolean,
         workdir: String,
         ownerBypass: Boolean = false,
     ): OpenResult {
-        // Only a convo opened against THIS SAME workdir may be reused or resumed. After a /bind moves the
-        // chat to another project, the key still points at the old project's convo; reusing (or resuming
-        // its session) would land prompts in the old workdir — the rebind-doesn't-take-effect bug. A
-        // workdir change ⇒ don't reuse, don't resume, open clean below (keyWorkdir gets rewritten on open).
-        val sameWorkdir = mutex.withLock { keyWorkdir[key] } == workdir
-        if (sameWorkdir) {
-            mutex.withLock { convoByKey[key] }?.let { existing ->
-                // still live? reuse. Reaped? fall through to a resume-open with its sessionId.
-                if (core.registry.liveCountOf(listOf(existing)) > 0) {
-                    cancelRelease(existing)
-                    return OpenResult.Opened(existing)
-                }
+        val existing = mutex.withLock { topics[key]?.takeIf { it.workdir == workdir }?.byAgent?.get(agent) }
+        if (existing != null) {
+            // A Codex writer exits at every completed turn. Finish retiring that idle handle before
+            // resuming its thread: a fast follow-up must never be acknowledged by a retiring writer.
+            if (agent == FeishuAgent.CODEX && core.registry.closeIfIdle(existing)) guard.noteClosed(existing)
+            if (core.registry.liveCountOf(listOf(existing)) > 0) {
+                cancelRelease(existing)
+                return OpenResult.Opened(existing)
             }
         }
-        val resume = if (sameWorkdir) mutex.withLock { convoByKey[key]?.let { sessionOf[it] } } else null
-        // open at the bridge's GRANTED ceiling, not the wire default DEFAULT — else a COLLABORATE/AUTONOMOUS
-        // bridge still prompts the owner for every file edit (the mode never got raised; the guard's clamp
-        // only ever LOWERS). vet()/BridgeGuard re-clamps to the tier ceiling, so this can't exceed the grant.
-        val openVerdict = vet(OpenSession(workdir = workdir, resumeId = resume, mode = AccessTier.ceiling(spec.tier)))
+        val resume = existing?.let { mutex.withLock { sessionOf[it] } }
+        val openVerdict = vet(agent.openSession(workdir, resume, spec.tier))
         val open = (openVerdict as? BridgeVerdict.Allow)?.frame as? OpenSession
             ?: return OpenResult.Denied((openVerdict as BridgeVerdict.Deny).code)
         // #242: the session-stable context, computed HERE (past every reuse/resume early-return, so a warm
@@ -1717,13 +1752,12 @@ class FeishuEngine internal constructor(
             }
             val convoId = withTimeoutOrNull(OPEN_TIMEOUT_MS) { opened.await() } ?: return OpenResult.TimedOut
             mutex.withLock {
-                // the key may already point at an older convo (a rebind opens clean instead of reusing) —
-                // that convo is now unreachable, so drop its session/slot rows with it rather than leaking
-                // them forever under a convoId nothing maps to any more (#265)
-                convoByKey.put(key, convoId)?.takeIf { it != convoId }?.let { stale ->
-                    sessionOf.remove(stale); replySlots.remove(stale); pendingAsk.remove(stale)
+                val topic = topics[key]?.takeIf { it.workdir == workdir } ?: run {
+                    forgetConversation(key)
+                    TopicSessions(workdir).also { topics[key] = it }
                 }
-                keyWorkdir[key] = workdir
+                if (resume == null) topic.historyDelivered.remove(agent)
+                topic.byAgent.put(agent, convoId)?.takeIf { it != convoId }?.let(::evictConversation)
             }
             return OpenResult.Opened(convoId)
         } finally {

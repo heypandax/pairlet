@@ -97,6 +97,7 @@ internal enum class FeishuMediaOrigin(val label: String) {
     MESSAGE("本条消息"),
     QUOTED("引用的消息"),
     THREAD_ROOT("话题起始消息"),
+    TOPIC_HISTORY("话题历史消息"),
     EARLIER("之前单独发来的"),
 }
 
@@ -136,27 +137,35 @@ internal class FeishuMediaInbox(
         }
         if (res.bytes.isEmpty()) return Outcome.Failed(m, "飞书返回了空文件")
         if (res.bytes.size > MAX_BYTES) return Outcome.Failed(m, "文件超过 ${MAX_BYTES / 1024 / 1024} MB")
-        val name = fileName(m, res, ordinal)
+        return try {
+            Outcome.Landed(m, writeFile(convoId, workdir, fileName(m, res, ordinal), res.bytes, res.contentType), res.bytes.size.toLong())
+        } catch (e: java.io.IOException) {
+            Outcome.Failed(m, e.message ?: "无法写入工作区")
+        }
+    }
+
+    /** Uses the same fenced workspace inbox for large topic transcripts and message resources. */
+    fun writeFile(convoId: String, workdir: Path, name: String, bytes: ByteArray, contentType: String?): String {
         val captureId = "fs" + UUID.randomUUID().toString().replace("-", "")
-        val parts = ((res.bytes.size + CHUNK - 1) / CHUNK).coerceAtLeast(1)
+        val parts = ((bytes.size + CHUNK - 1) / CHUNK).coerceAtLeast(1)
         val enc = Base64.getEncoder()
         for (idx in 0 until parts) {
             val from = idx * CHUNK
-            val to = minOf(from + CHUNK, res.bytes.size)
+            val to = minOf(from + CHUNK, bytes.size)
             val chunk = FileChunk(
                 convoId, captureId, idx, last = idx == parts - 1, name = name,
-                mediaType = res.contentType ?: "application/octet-stream",
-                base64 = enc.encodeToString(res.bytes.copyOfRange(from, to)),
-                totalBytes = if (idx == 0) res.bytes.size.toLong() else 0,
+                mediaType = contentType ?: "application/octet-stream",
+                base64 = enc.encodeToString(bytes.copyOfRange(from, to)),
+                totalBytes = if (idx == 0) bytes.size.toLong() else 0,
             )
             when (val r = reassembler.add(chunk, workdir)) {
-                is UploadReassembler.Result.Complete -> return Outcome.Landed(m, r.relPath, r.size)
-                is UploadReassembler.Result.Refused -> return Outcome.Failed(m, "无法写入工作区（${r.error}）")
-                UploadReassembler.Result.Stale -> return Outcome.Failed(m, "无法写入工作区")
+                is UploadReassembler.Result.Complete -> return r.relPath
+                is UploadReassembler.Result.Refused -> throw java.io.IOException("无法写入工作区（${r.error}）")
+                UploadReassembler.Result.Stale -> throw java.io.IOException("无法写入工作区")
                 UploadReassembler.Result.Incomplete -> {}
             }
         }
-        return Outcome.Failed(m, "无法写入工作区")
+        throw java.io.IOException("无法写入工作区")
     }
 
     companion object {

@@ -1358,14 +1358,14 @@
     <string name="bridge_feishu_app">飞书应用</string>
     <string name="bridge_feishu_hint">在 open.feishu.cn 创建——机器人需要 im:message、im:message:send_as_bot 权限（读取图片/视频还需 im:resource），并以长连接模式订阅 im.message.receive_v1 事件</string>
     <string name="bridge_ph_appid">cli_xxx（App ID）</string>
-    <string name="bridge_ph_admin">你的 open_id——选填；留空的话机器人会告诉你</string>
+    <string name="bridge_ph_admin">选填。私聊机器人发送 /bind 可查看你的 open_id</string>
     <string name="bridge_custom_adapter">自定义适配器（选填）</string>
     <string name="bridge_custom_hint">留空即使用内置飞书适配器——无需 python。只有要运行自己的适配器时才填脚本路径。</string>
     <string name="bridge_bind_hint">连接成功后，在群里 @机器人 并发送 /bind &lt;项目&gt;，把该群指到其中一个项目。</string>
     <string name="bridge_edit_projects_hint">机器人可开会话的目录——增删后点「保存并重启」</string>
     <string name="bridge_adapter_config">适配器配置</string>
     <string name="bridge_none_yet">（尚未设置）</string>
-    <string name="bridge_ph_admin_edit">FEISHU_ADMIN_OPEN_ID——粘贴 /bind 后机器人回显的 open_id</string>
+    <string name="bridge_ph_admin_edit">粘贴在机器人单聊中发送 /bind 获取的 open_id</string>
     <string name="bridge_add_project">+ 添加项目</string>
     <string name="bridge_owner_bypass">我自己的消息免审批直接执行</string>
     <string name="bridge_owner_bypass_hint_create">只有上面填的 open_id 免审批——完全信任，机器是你自己的。其他人照常审批。需要先填好你的 open_id。</string>

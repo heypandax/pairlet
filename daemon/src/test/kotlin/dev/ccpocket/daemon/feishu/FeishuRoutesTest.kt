@@ -72,12 +72,39 @@ class FeishuRoutesTest {
         r to FeishuCommands(r, workdirs, admin)
 
     @Test
+    fun agent_selection_is_durable_per_group_and_uses_binding_authority() {
+        val routes = FeishuRoutes(routesFile)
+        val cmd = FeishuCommands(routes, workdirs, null, chatOwnerOf = { "owner" })
+        routes.bindAuto("group-a")
+        fun reply(text: String, sender: String = "owner", direct: Boolean = false) =
+            assertIs<ChatAction.Reply>(cmd.handle(text, "group-a", sender, isDirect = direct)).text
+
+        assertTrue(reply("/agent").startsWith("本群使用 Claude Code"))
+        assertTrue(reply("/codex", "member").contains("只有"))
+        assertEquals(FeishuAgent.CLAUDE, routes.groupAgent("group-a"))
+        assertTrue(reply("/codex").contains("已选用 Codex"))
+        assertTrue(routes.isAuto("group-a"))
+        assertEquals(FeishuAgent.CODEX, FeishuRoutes(routesFile).groupAgent("group-a"))
+        assertEquals(FeishuAgent.CLAUDE, routes.groupAgent("group-b"))
+        assertTrue(reply("/agent", "member").startsWith("本群使用 Codex"))
+        assertIs<ChatAction.Reset>(cmd.handle("/new", "group-a", "owner"))
+        assertTrue(reply("/agent invalid").contains("/codex"))
+        assertEquals(FeishuAgent.CODEX, routes.groupAgent("group-a"))
+        assertTrue(reply("/claude", direct = true).contains("单聊使用 Claude Code"))
+        assertEquals(FeishuAgent.CODEX, routes.groupAgent("group-a"))
+        val withAdmin = FeishuCommands(routes, workdirs, "admin", chatOwnerOf = { "owner" })
+        assertTrue(assertIs<ChatAction.Reply>(withAdmin.handle("/claude", "group-a", "owner")).text.contains("只有"))
+        withAdmin.handle("/agent claude", "group-a", "admin")
+        assertEquals(FeishuAgent.CLAUDE, FeishuRoutes(routesFile).groupAgent("group-a"))
+    }
+
+    @Test
     fun a_plain_prompt_in_a_bound_chat_asks_and_in_an_unbound_chat_teaches() {
         val (r, c) = commands()
-        // multi-project: no auto-bind possible — teach with the project list
+        // Multi-project: an unbound group gets a generic setup hint.
         assertIs<ChatAction.Reply>(c.handle("帮我看下 git status", "oc_x", "ou_someone")).let {
             assertTrue("还没有绑定项目" in it.text)
-            assertTrue("alpha" in it.text, "the teach text must list the actual projects: ${it.text}")
+            assertEquals("本群还没有绑定项目，请联系负责人完成绑定。", it.text)
         }
         r.bind("oc_x", "/p/alpha")
         val ask = assertIs<ChatAction.Ask>(c.handle("帮我看下 git status", "oc_x", "ou_someone"))
@@ -94,14 +121,14 @@ class FeishuRoutesTest {
         val c1 = FeishuCommands(r1, single, "ou_admin")
         val ask = assertIs<ChatAction.Ask>(c1.handle("你好", "oc_1", "ou_admin"))
         assertEquals("/p/alpha", ask.workdir)
-        assertTrue("自动" in (ask.note ?: ""), "auto-bind must announce itself: ${ask.note}")
+        assertEquals("本群已自动绑定项目。", ask.note)
         assertEquals("/p/alpha", r1.workdirFor("oc_1"), "the bind must persist")
 
-        // anyone else: inert, but the hint is copy-paste ready
+        // Other senders get the same public hint, even when there is only one project.
         val r2 = FeishuRoutes(File(tmp, "r2.json"))
         val c2 = FeishuCommands(r2, single, "ou_admin")
         val teach = assertIs<ChatAction.Reply>(c2.handle("你好", "oc_2", "ou_stranger"))
-        assertTrue("/bind alpha" in teach.text, teach.text)
+        assertEquals("本群还没有绑定项目，请联系负责人完成绑定。", teach.text)
         assertNull(r2.workdirFor("oc_2"), "a stranger's message must not bind anything")
 
         // admin unset: inert too — nobody has proven ownership, auto-binding would hand it to whoever speaks first
@@ -112,23 +139,27 @@ class FeishuRoutesTest {
     }
 
     @Test
-    fun bind_is_admin_only_and_bootstraps_by_echoing_the_caller_open_id_when_unset() {
-        // admin unset: refuse AND hand back the sender's own open_id — the only way they can learn it
+    fun binding_keeps_project_names_and_account_ids_out_of_group_replies() {
+        // The user can retrieve their own ID in a direct chat.
         val (r0, c0) = commands(admin = null)
         val boot = assertIs<ChatAction.Reply>(c0.handle("/bind alpha", "oc_1", "ou_caller_9"))
-        assertTrue("ou_caller_9" in boot.text, boot.text)
+        assertEquals("暂时无法确认绑定权限，请稍后重试。", boot.text)
+        assertEquals("你的 open_id 是：ou_caller_9", assertIs<ChatAction.Reply>(
+            c0.handle("/bind", "dm", "ou_caller_9", isDirect = true),
+        ).text)
+        assertNull(r0.workdirFor("dm"))
         assertNull(r0.workdirFor("oc_1"), "a refused bind must not persist")
 
         // admin set: others refused, admin binds; case-insensitive resolution; rebind switches
         val (r, c) = commands()
         assertTrue("只有管理员" in assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_other")).text)
-        assertTrue("已绑定" in assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_admin")).text)
+        assertEquals("本群已绑定项目，@我即可开始。", assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_admin")).text)
         assertEquals("/p/alpha", r.workdirFor("oc_1"))
         c.handle("/bind BETA", "oc_1", "ou_admin")
         assertEquals("/p/Beta", r.workdirFor("oc_1"))
         // unknown project: helpful, not bound
         val miss = assertIs<ChatAction.Reply>(c.handle("/bind nope", "oc_2", "ou_admin"))
-        assertTrue("找不到项目" in miss.text && "alpha" in miss.text)
+        assertEquals("未能绑定。请核对项目名后重试。", miss.text)
         assertNull(r.workdirFor("oc_2"))
         // unbind
         assertTrue("已解绑" in assertIs<ChatAction.Reply>(c.handle("/unbind", "oc_1", "ou_admin")).text)
@@ -146,9 +177,9 @@ class FeishuRoutesTest {
         // the group owner binds
         assertTrue("已绑定" in assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_owner")).text)
         assertEquals("/p/alpha", r.workdirFor("oc_1"))
-        // owner not resolved yet (cache miss) → "confirming, retry" + echo the caller id, not a silent refuse
+        // owner not resolved yet (cache miss) → "confirming, retry"
         val pending = assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_2", "ou_someone")).text
-        assertTrue("确认" in pending && "ou_someone" in pending, pending)
+        assertEquals("暂时无法确认绑定权限，请稍后重试。", pending)
     }
 
     @Test
@@ -158,14 +189,16 @@ class FeishuRoutesTest {
         val c = FeishuCommands(r, workdirs, adminOpenId = "ou_admin", chatOwnerOf = { "ou_owner" })
         assertTrue("只有管理员或群主" in assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_owner")).text)
         assertNull(r.workdirFor("oc_1"))
-        assertTrue("已绑定" in assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_admin")).text)
+        assertEquals("本群已绑定项目，@我即可开始。", assertIs<ChatAction.Reply>(c.handle("/bind alpha", "oc_1", "ou_admin")).text)
     }
 
     @Test
     fun projects_lists_basenames_with_bind_counts_and_never_absolute_paths() {
         val (r, c) = commands()
         r.bind("oc_1", "/p/alpha")
-        val out = assertIs<ChatAction.Reply>(c.handle("/projects", "oc_9", "ou_x")).text
+        assertEquals("请私聊机器人发送 /projects 查看可绑定项目。",
+            assertIs<ChatAction.Reply>(c.handle("/projects", "oc_9", "ou_x")).text)
+        val out = assertIs<ChatAction.Reply>(c.handle("/projects", "dm", "ou_x", isDirect = true)).text
         assertTrue("alpha" in out && "Beta" in out && "gamma" in out, out)
         assertTrue("已绑 1 个群" in out, out)
         assertFalse("/p/alpha" in out, "chat-facing text must not leak machine paths: $out")
@@ -176,7 +209,7 @@ class FeishuRoutesTest {
         val (_, c) = commands()
         val out = assertIs<ChatAction.Reply>(c.handle("/help", "oc_1", "ou_x")).text
         assertTrue("用法" in out)
-        assertTrue("/trust confirm" in out && "完全信任" in out && "full 权限" in out, out)
+        assertTrue("/trust confirm" in out && "完全信任" in out && "full 权限" !in out, out)
         assertTrue("/full-auto confirm" in out && "旧命令迁移" in out, out)
         assertTrue("/untrust" in out, out)
     }
@@ -253,16 +286,16 @@ class FeishuRoutesTest {
             val out = assertIs<ChatAction.Reply>(c.handle(cmd, "oc_1", "ou_admin")).text
             assertTrue("桌面端" in out, out) // points at the master switch instead of silently doing nothing
         }
-        assertTrue("已合并" in assertIs<ChatAction.Reply>(c.handle("/full-auto confirm", "oc_1", "ou_admin")).text)
+        assertTrue("旧命令已停用" in assertIs<ChatAction.Reply>(c.handle("/full-auto confirm", "oc_1", "ou_admin")).text)
     }
 
     @Test
-    fun trust_needs_an_admin_and_echoes_the_callers_open_id_to_bootstrap_one() {
+    fun missing_admin_never_echoes_an_account_id_to_the_group() {
         val (r, c, _) = trustCommands(admin = null)
         r.bind("oc_1", "/p/alpha")
         for (cmd in listOf("/trust", "/trust confirm", "/review", "/full-auto", "/full-auto confirm")) {
             val out = assertIs<ChatAction.Reply>(c.handle(cmd, "oc_1", "ou_me")).text
-            assertTrue("ou_me" in out, out)
+            assertEquals("暂时无法调整信任模式，请联系桥接负责人。", out)
         }
     }
 
@@ -272,8 +305,7 @@ class FeishuRoutesTest {
         r.bind("oc_1", "/p/alpha")
         for (cmd in listOf("/full-auto", "/full-auto confirmed", "/full-auto confirm-now")) {
             val out = assertIs<ChatAction.Reply>(c.handle(cmd, "oc_1", "ou_admin"), cmd).text
-            assertTrue("已合并" in out && "/trust confirm" in out, out)
-            assertTrue("@机器人 /full-auto confirm" in out, "compatibility help must carry the exact old command: $out")
+            assertEquals("旧命令已停用。请机主发送 /trust 查看当前设置方式。", out)
             assertTrue(records.isEmpty(), "an information-only command must not change any trust record")
         }
     }
@@ -288,7 +320,7 @@ class FeishuRoutesTest {
         )
         assertTrue(records.isEmpty(), "a non-owner refusal cannot mutate trust")
 
-        assertTrue("不会静默扩大授权" in assertIs<ChatAction.Reply>(
+        assertTrue("旧命令已停用" in assertIs<ChatAction.Reply>(
             c.handle("/full-auto confirm 只跑测试", "oc_1", "ou_admin"),
         ).text)
         assertIs<ChatAction.Reply>(c.handle("/full-auto confirm", "oc_1", "ou_admin"))
@@ -296,20 +328,32 @@ class FeishuRoutesTest {
     }
 
     @Test
-    fun trusted_success_receipt_states_broad_turn_authority_and_revocation() {
-        val out = trustedEnabledReply("alpha")
-        assertTrue("完全信任" in out && "full 权限" in out && "不经 Guardian" in out, out)
-        assertTrue("未被确定性规则拦截" in out && "Bash" in out && "MCP" in out && "网络" in out && "子代理" in out, out)
-        assertTrue("项目外" in out && "向外发送" in out, out)
-        assertTrue("人类作答或确认" in out && "每轮结束时撤销" in out, out)
-        assertTrue("/untrust" in out, out)
-        assertFalse("/p/alpha" in out)
+    fun group_trust_setup_is_read_only_and_detailed_consent_is_private() {
+        val (routes, c, records) = trustCommands()
+        routes.bind("oc_1", "/p/alpha")
+        fun reply(text: String, direct: Boolean = false) = assertIs<ChatAction.Reply>(
+            c.handle(text, if (direct) "dm" else "oc_1", "ou_admin", isDirect = direct),
+        ).text
+        assertEquals("请机主在本群 @机器人 发送 /trust。详细权限说明可私聊机器人查看。",
+            reply("我想把这个群作为 trust，配置命令忘了，怎么设置？"))
+        assertIs<ChatAction.Ask>(c.handle("如何测试项目中的 trust 函数？", "oc_1", "ou_admin"))
+        val prompt = reply("/trust")
+        assertTrue("无需逐次批准" in prompt && "/trust confirm" in prompt && "私聊" in prompt)
+        val details = reply("/trust", direct = true)
+        for (term in listOf("Guardian", "MCP", ".git/hooks", ".envrc")) {
+            assertFalse(term in prompt)
+            assertFalse(term in FeishuCommands.TRUST_ENABLED)
+            assertTrue(term in details)
+        }
+        assertEquals("本群已开启完全信任。机主可发送 /untrust 恢复逐次审批。", FeishuCommands.TRUST_ENABLED)
+        assertTrue(records.isEmpty())
     }
 
     @Test
     fun trust_requires_a_bound_project_and_reports_a_no_op_instead_of_re_trusting() {
         val (r, c, records) = trustCommands()
-        assertTrue("尚未开启" in assertIs<ChatAction.Reply>(c.handle("/trust", "oc_1", "ou_admin")).text)
+        val hint = assertIs<ChatAction.Reply>(c.handle("/trust", "oc_1", "ou_admin")).text
+        assertTrue("绑定" in hint && "/trust confirm" !in hint)
         assertTrue("绑定" in assertIs<ChatAction.Reply>(c.handle("/trust confirm", "oc_1", "ou_admin")).text)
         r.bind("oc_1", "/p/alpha")
         assertIs<ChatAction.SetTrust>(c.handle("/trust confirm", "oc_1", "ou_admin")).let {
@@ -359,36 +403,32 @@ class FeishuRoutesTest {
     }
 
     @Test
-    fun trust_status_shows_mode_and_contract_but_never_machine_paths() {
+    fun group_trust_status_shows_only_the_effective_mode() {
         val (r, c, records) = trustCommands()
         // unbound: says so
         assertTrue("还没有绑定项目" in assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_0", "ou_x")).text)
         r.bind("oc_1", "/p/alpha")
         // default (no record): per-request approval — readable by ANY member, it's their group's policy
         assertTrue("每次审批" in assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text)
-        // reviewed with a custom contract: mode + purpose + version, no absolute paths
+        // A reviewed contract may contain private project details.
         records["oc_1"] = FeishuTrustRecord("/p/alpha", FeishuTrustMode.REVIEWED, "只做评审", contractVersion = 3)
         val out = assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text
-        assertTrue("智能审核" in out && "只做评审" in out && "3" in out, out)
+        assertEquals("本群当前模式：智能审核。", out)
         assertFalse("/p/alpha" in out, "chat-facing text must not leak machine paths: $out")
         // trusted: status must make the broad authority and revocation visible
         records["oc_1"] = FeishuTrustRecord(
             "/p/alpha", FeishuTrustMode.TRUSTED, fullAuthorityConfirmed = true, contractVersion = 4,
         )
         val full = assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text
-        assertTrue("完全信任" in full && "不经 Guardian" in full && "full 权限" in full, full)
-        assertTrue("Bash" in full && "MCP" in full && "网络" in full && "子代理" in full, full)
-        assertTrue("项目外" in full && "向外发送" in full && "/untrust" in full, full)
-        assertTrue("人类作答或确认" in full && "下一条请求" in full, full)
-        assertFalse("/p/alpha" in full, "chat-facing text must not leak machine paths: $full")
+        assertEquals("本群当前模式：完全信任。", full)
         // a historical TRUSTED row has not consented to the new broad contract and remains fail-closed
         records["oc_1"] = record(FeishuTrustMode.TRUSTED, fullAuthorityConfirmed = false)
         val legacy = assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text
-        assertTrue("旧信任待重新确认" in legacy && "/trust" in legacy && "每条请求" in legacy, legacy)
+        assertTrue("每次审批" in legacy && "待机主重新确认" in legacy, legacy)
         // a stale record for another project reads as not in effect
         records["oc_1"] = record(FeishuTrustMode.TRUSTED, workdir = "/p/gamma")
         val stale = assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text
-        assertTrue("每次审批" in stale && "不生效" in stale, stale)
+        assertEquals("本群当前模式：每次审批。", stale)
     }
 
     @Test
@@ -496,18 +536,18 @@ class FeishuRoutesTest {
         assertTrue("已经是完全信任" in assertIs<ChatAction.Reply>(c.handle("/trust confirm", "oc_1", "ou_admin")).text)
         val status = assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text
         assertTrue("完全信任" in status, status)
-        assertTrue("自动路由" in status, status)
+        assertEquals("本群当前模式：完全信任。", status)
         assertFalse("::auto" in status, "the sentinel must never be user-visible: $status")
         // a stale record for a CONCRETE project grants nothing in auto mode (and vice versa)
         records["oc_1"] = record(FeishuTrustMode.TRUSTED, workdir = "/p/alpha")
         val stale = assertIs<ChatAction.Reply>(c.handle("/trust-status", "oc_1", "ou_stranger")).text
-        assertTrue("每次审批" in stale && "不生效" in stale, stale)
+        assertEquals("本群当前模式：每次审批。", stale)
     }
 
     @Test
     fun projects_and_help_teach_bind_auto() {
         val (_, c) = commands()
-        assertTrue("/bind auto" in assertIs<ChatAction.Reply>(c.handle("/projects", "oc_1", "ou_x")).text)
+        assertTrue("/bind auto" in assertIs<ChatAction.Reply>(c.handle("/projects", "dm", "ou_x", isDirect = true)).text)
         assertTrue("/bind auto" in assertIs<ChatAction.Reply>(c.handle("/help", "oc_1", "ou_x")).text)
     }
 
