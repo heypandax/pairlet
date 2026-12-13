@@ -305,4 +305,60 @@ class CleanRoomEnvTest {
             assertTrue(env[CleanRoomEnv.SUBPROCESS_ENV_SCRUB] == "1", "missing subprocess scrub: $env")
         }
     }
+
+    // ── the owner's default model (top-level `model`) ───────────────────────
+
+    @Test
+    fun the_user_settings_default_model_reaches_a_clean_room_launch() {
+        // the bridge regression: `--setting-sources=` dropped `"model":"opus"`, so feishu sessions ran
+        // on the CLI's built-in default while the owner's terminal ran on opus
+        val env = mutableMapOf<String, String>()
+        CleanRoomEnv.applyTo(env, presetActive = false, userConfigDir = settingsDir("""{"model":"opus"}""").toPath())
+        assertEquals("opus", env[PresetEnv.MODEL])
+    }
+
+    @Test
+    fun the_default_model_rides_along_with_a_settings_gateway_route() {
+        val json = gatewaySettings.replaceFirst("{", "{\"model\":\"sonnet\",")
+        val env = mutableMapOf<String, String>()
+        CleanRoomEnv.applyTo(env, presetActive = false, userConfigDir = settingsDir(json).toPath())
+        assertEquals("https://gw.example/v1", env[PresetEnv.BASE_URL])
+        assertEquals("sonnet", env[PresetEnv.MODEL])
+    }
+
+    @Test
+    fun a_settings_env_model_outranks_the_top_level_field() {
+        // same precedence as the CLI: settings `env.ANTHROPIC_MODEL` beats top-level `model`
+        val env = mutableMapOf<String, String>()
+        CleanRoomEnv.applyTo(
+            env,
+            presetActive = false,
+            userConfigDir = settingsDir("""{"model":"opus","env":{"ANTHROPIC_MODEL":"haiku"}}""").toPath(),
+        )
+        assertEquals("haiku", env[PresetEnv.MODEL])
+    }
+
+    @Test
+    fun an_ambient_model_is_not_displaced_by_the_top_level_field() {
+        val env = mutableMapOf(PresetEnv.MODEL to "ambient-model")
+        CleanRoomEnv.applyTo(env, presetActive = false, userConfigDir = settingsDir("""{"model":"opus"}""").toPath())
+        assertEquals("ambient-model", env[PresetEnv.MODEL])
+    }
+
+    @Test
+    fun an_active_preset_keeps_its_own_model_choice() {
+        val env = mutableMapOf<String, String>()
+        CleanRoomEnv.applyTo(env, presetActive = true, userConfigDir = settingsDir("""{"model":"opus"}""").toPath())
+        assertNull(env[PresetEnv.MODEL])
+    }
+
+    @Test
+    fun unusable_top_level_models_are_ignored() {
+        for (json in listOf(null, "{}", """{"model":""}""", """{"model":"  "}""", """{"model":"default"}""",
+            """{"model":42}""", """{"model":{"id":"opus"}}""", "not json")) {
+            val env = mutableMapOf<String, String>()
+            CleanRoomEnv.applyTo(env, presetActive = false, userConfigDir = settingsDir(json).toPath())
+            assertNull(env[PresetEnv.MODEL], "settings=$json")
+        }
+    }
 }

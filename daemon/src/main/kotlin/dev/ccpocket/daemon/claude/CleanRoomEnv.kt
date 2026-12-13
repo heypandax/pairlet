@@ -90,8 +90,34 @@ object CleanRoomEnv {
             log.info("clean-room API route: active preset")
             return
         }
-        importSettingsRoute(env, readAllowed(userSettingsFile(userConfigDir, systemEnv, home)))
+        val settingsFile = userSettingsFile(userConfigDir, systemEnv, home)
+        importSettingsRoute(env, readAllowed(settingsFile))
+        importDefaultModel(env, readTopLevelModel(settingsFile))
     }
+
+    /**
+     * The owner's chosen default model. `--setting-sources=` drops the USER settings' top-level `model`
+     * along with everything else, so without this a bridge session silently ran on the CLI's built-in
+     * default (e.g. fable) while the owner's terminal — same machine, same settings — ran on `opus`. The
+     * user layer is the owner's own (never guest-writable), and a model id grants no capability, so it is
+     * carried over as `ANTHROPIC_MODEL` — but only when nothing in the launch env (an ambient value, or a
+     * settings `env.ANTHROPIC_MODEL`, which already outranks the top-level field in the CLI) names one.
+     */
+    internal fun importDefaultModel(env: MutableMap<String, String>, model: String?) {
+        if (model == null || !env[PresetEnv.MODEL].isNullOrBlank()) return
+        env[PresetEnv.MODEL] = model
+        log.info("clean-room default model: user settings")
+    }
+
+    /** The user settings file's top-level `model` string. Absent / non-string / blank / `default` /
+     *  malformed → null (let the CLI pick, exactly as before). */
+    internal fun readTopLevelModel(file: File): String? = runCatching {
+        if (!file.isFile) return null
+        val prim = json.parseToJsonElement(file.readText()).jsonObject["model"] as? JsonPrimitive
+            ?: return null
+        if (!prim.isString) return null
+        prim.content.trim().takeIf { it.isNotEmpty() && it != "default" && '\u0000' !in it }
+    }.getOrNull()
 
     /** The settings file THIS launch's CLI would call the `user` source: the daemon's isolated config dir
      *  when credential isolation is on (issue #69 — where `settings.json` is a symlink back to the real
