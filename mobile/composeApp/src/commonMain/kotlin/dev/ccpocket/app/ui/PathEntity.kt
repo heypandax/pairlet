@@ -1,13 +1,13 @@
 package dev.ccpocket.app.ui
 
 import androidx.compose.ui.text.AnnotatedString
+import io.ktor.http.decodeURLPart
 
 internal const val MARKDOWN_LINK_TARGET = "markdown-link-target"
 
 /**
  * Classification of a recognised transcript reference, for the share-side affordance (issue #116).
- * The recognition itself is unchanged (issue #74's [pathRx] / [urlRx]); this only labels each hit so
- * the interaction layer can style and act on it:
+ * The interaction layer uses the kind to style and act on each hit:
  *   • [OPEN] — a filesystem path the CURRENT machine can open (desktop, resolves + exists locally).
  *   • [COPY] — a filesystem path that belongs to another machine (the paired computer, or a remote
  *     session's box). It can't be opened here, but the address is exactly what you want to copy and
@@ -65,34 +65,50 @@ fun normalizePath(display: String, cwd: String?): String {
     return base.trimEnd('/', '\\') + sep + if (sep == '\\') display.replace('/', '\\') else display
 }
 
-/**
- * Recognises every path/URL in [text] and labels each (issue #116). Reuses issue #74's regexes and
- * the shared [cleanUrl] boundary — nothing about WHAT is recognised is decided here. [canOpen] decides OPEN vs COPY
- * for a path by the session's machine: on the desktop it is the local exists() gate (a remote
- * session's paths report false → COPY); mobile's RemotePathOpener permits opening through the daemon.
- * URLs that a path regex would also touch are dropped from the path pass so a link is labelled once.
- */
-fun recognizeEntities(text: String, cwd: String?, canOpen: (String) -> Boolean): List<LinkEntity> {
-    val out = ArrayList<LinkEntity>()
-    val urlRanges = ArrayList<IntRange>()
-    if (text.contains("http")) urlRx?.let { rx ->
-        for (m in rx.findAll(text)) {
-            val url = cleanUrl(text, m) ?: continue // the one shared end-boundary rule (issue #154)
-            val start = m.range.first
-            val end = start + url.length
-            urlRanges += start until end
-            out += LinkEntity(start, end, EntityKind.URL, url, url)
-        }
+internal fun String.isNetworkPath(): Boolean = length >= 2 && this[0] in "/\\" && this[1] in "/\\"
+
+/** A file URI names a path on the session computer. Never pass a host or a network share to
+ *  the opener. Decode the path once, after stripping URI metadata, so %23, %25 and + survive. */
+internal fun fileLinkPath(uri: String): String? {
+    val raw = uri.substringAfter(':').substringBefore('?').substringBefore('#')
+    val encoded = when {
+        raw.startsWith("//localhost/", ignoreCase = true) -> raw.drop("//localhost".length)
+        raw.startsWith("///") -> raw.drop(2)
+        raw.startsWith("//") || !raw.startsWith('/') -> return null
+        else -> raw
     }
-    if (text.contains('/') || text.contains('\\')) pathRx?.let { rx ->
-        for (m in rx.findAll(text)) {
-            val display = m.value.trimEnd('.') // sentence-final period is punctuation, not the path
-            val start = m.range.first
-            val end = start + display.length
-            if (urlRanges.any { start < it.last + 1 && it.first < end }) continue // already labelled a URL
-            val kind = if (canOpen(display)) EntityKind.OPEN else EntityKind.COPY
-            out += LinkEntity(start, end, kind, display, normalizePath(display, cwd))
-        }
+    val path = runCatching { encoded.decodeURLPart() }.getOrNull() ?: return null
+    if (path.startsWith("//") || '\\' in path || path.any { it.isISOControl() }) return null
+    // file:///C:/... has a URI-only leading slash.
+    return if (path.length >= 4 && path[1].isLetter() && path.startsWith(":/", 2)) path.drop(1) else path
+}
+
+internal fun webLinks(text: String): List<LinkEntity> {
+    if (!text.contains("http")) return emptyList()
+    val rx = urlRx ?: return emptyList()
+    return rx.findAll(text).mapNotNull { match ->
+        val url = cleanUrl(text, match) ?: return@mapNotNull null
+        val start = match.range.first
+        LinkEntity(start, start + url.length, EntityKind.URL, url, url)
+    }.toList()
+}
+
+/** An explicit file URI occupies the whole match even when invalid: never reinterpret a suffix
+ *  of a rejected URI as a relative path in the current project. */
+fun recognizeEntities(text: String, cwd: String?, canOpen: (String) -> Boolean): List<LinkEntity> {
+    val urls = webLinks(text)
+    if (!text.contains('/') && !text.contains('\\')) return urls
+    val rx = pathRx ?: return urls
+    val out = urls.toMutableList()
+    for (m in rx.findAll(text)) {
+        val start = m.range.first
+        if (urls.any { start < it.end && it.start <= m.range.last }) continue
+        if (m.value.isNetworkPath()) continue
+        val fileUri = m.value.startsWith("file:", ignoreCase = true)
+        val display = if (fileUri) m.value.trimEnd { it in URL_TRAIL } else m.value.trimEnd('.')
+        val target = if (fileUri) fileLinkPath(display) ?: continue else display
+        val kind = if (canOpen(target)) EntityKind.OPEN else EntityKind.COPY
+        out += LinkEntity(start, start + display.length, kind, display, normalizePath(target, cwd), target)
     }
     out.sortBy { it.start }
     return out

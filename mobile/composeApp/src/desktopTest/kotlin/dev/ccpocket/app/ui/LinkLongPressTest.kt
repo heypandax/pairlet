@@ -169,6 +169,19 @@ class LinkLongPressTest {
     }
 
     @Test
+    fun tappingAndCopyingAFileUrlBothUseTheWholeDecodedImagePath() = runComposeUiTest {
+        val path = "/repo/build/preview-test/sample preview.png"
+        val f = render("[查看示例图片](file:///repo/build/preview-test/sample%20preview.png)", markdown = true)
+        val label = onNodeWithText("查看示例图片")
+        label.performTouchInput { click(center) }
+        assertEquals(listOf(path), f.opened)
+        label.performTouchInput { longClick(center) }
+        onNodeWithTag(LINK_COPY_TAG).performClick()
+        assertEquals(path, f.clipboard.value?.text)
+        assertEquals(listOf(path), f.opened)
+    }
+
+    @Test
     fun tableLinksUseTheSameFullSizeMenu() = runComposeUiTest {
         val f = render("| 文档 | 状态 |\n| --- | --- |\n| [交接文档]($PATH) | 待处理 |", markdown = true)
         onNodeWithText("交接文档").performTouchInput { longClick(center) }
@@ -229,9 +242,9 @@ class LinkLongPressTest {
 
     @Test
     fun longDestinationKeepsBothActionsVisibleInAPhoneWindow() = runDesktopComposeUiTest(width = 402, height = 874) {
-        val path = "/Users/panda/Desktop/Pairlet/_local/2026-09-27-github-feedback-handoff/用户反馈修改交接.md"
-        val f = render("[用户反馈修改交接文档]($path)", markdown = true)
-        onNodeWithText("用户反馈修改交接文档").performTouchInput { longClick(center) }
+        val path = "/repo/docs/long-directory-name-for-mobile-layout/example-project/reports/项目交接说明.md"
+        val f = render("[项目交接说明文档]($path)", markdown = true)
+        onNodeWithText("项目交接说明文档").performTouchInput { longClick(center) }
         onNodeWithTag(LINK_COPY_TAG).assertIsDisplayed()
         onNodeWithTag(LINK_OPEN_TAG).assertIsDisplayed()
         System.getenv("PAIRLET_LINK_SHOT")?.let { destination ->

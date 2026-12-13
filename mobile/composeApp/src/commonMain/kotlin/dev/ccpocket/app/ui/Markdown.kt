@@ -106,8 +106,8 @@ val LocalPathOpener = staticCompositionLocalOf<PathOpener?> { null }
  *  null before a session is open, when relative paths simply copy verbatim. */
 val LocalPathCwd = staticCompositionLocalOf<String?> { null }
 
-// Four path shapes, all with the lookbehind that keeps URL tails ("https://host/a/b") and word/word
-// compounds from matching:
+// Match whole file URIs before ordinary paths. The lookbehind keeps URL tails and
+// word/word compounds from matching. Ordinary paths can be:
 //   • unix `/a/b`  (≥2 segments so prose like "/help" rarely trips it)
 //   • home `~/a`
 //   • windows drive `C:\a\b`
@@ -124,39 +124,34 @@ val LocalPathCwd = staticCompositionLocalOf<String?> { null }
 // FileFailedToInitializeException. Null here just disables path links; the transcript must render.
 internal val pathRx: Regex? by lazy {
     runCatching {
-        Regex("""(?<![\w:/])(?:~(?:/[\p{L}0-9._+@%-]+)+|/[\p{L}0-9._+@%-]+(?:/[\p{L}0-9._+@%-]+)+|[A-Za-z]:[\\/][\p{L}0-9._+@%\\/-]+|(?:[\p{L}0-9._+@%-]+/)+[\p{L}0-9._+@%-]*\.[\p{L}0-9]{1,8})/?""")
+        val uriOrShare = """(?:[Ff][Ii][Ll][Ee]:|[/\\]{2})[\p{L}0-9._~:/?#@!$&()*+,;=%\[\]\\-]+"""
+        Regex("""(?<![\w:/])(?:$uriOrShare|~(?:/[\p{L}0-9._+@%-]+)+|/[\p{L}0-9._+@%-]+(?:/[\p{L}0-9._+@%-]+)+|[A-Za-z]:[\\/][\p{L}0-9._+@%\\/-]+|(?:[\p{L}0-9._+@%-]+/)+[\p{L}0-9._+@%-]*\.[\p{L}0-9]{1,8})/?""")
     }.getOrNull()
 }
 
 /** Adds clickable link spans over every path in [this] that [opener] confirms exists locally. */
 fun AnnotatedString.withPathLinks(opener: PathOpener?): AnnotatedString {
     if (opener == null || (!text.contains('/') && !text.contains('\\'))) return this
-    val rx = pathRx ?: return this
-    // verify matches BEFORE paying for an AnnotatedString copy: this runs per streamed chunk on the
-    // desktop transcript, and most lines have no live local path (URLs, remote-machine paths)
-    val hits = rx.findAll(text).mapNotNull { m ->
-        val path = m.value.trimEnd('.') // sentence-final period is punctuation, not the path
-        if (opener.exists(path)) m.range.first to path else null
-    }.toList()
+    val hits = recognizeEntities(text, null, opener::exists).filter { it.kind == EntityKind.OPEN }
     // Terracotta for openable-DOCUMENT paths (read-doc-inline handoff) — deliberately distinct from the
     // blue "open URL" treatment below, so the two affordances read as different destinations.
     return withLinks(hits, "path", Tok.accent, opener::open)
 }
 
-/** The one link-span builder both passes share: [hits] are (startOffset, matchedText) pairs. [color]
+/** Share the display ranges and decoded destinations with the transcript. [color]
  *  tints the underlined span — terracotta for file paths, info-blue for URLs. */
-private fun AnnotatedString.withLinks(hits: List<Pair<Int, String>>, tag: String, color: Color = Tok.info, open: (String) -> Unit): AnnotatedString {
+private fun AnnotatedString.withLinks(hits: List<LinkEntity>, tag: String, color: Color = Tok.info, open: (String) -> Unit): AnnotatedString {
     if (hits.isEmpty()) return this
     return buildAnnotatedString {
         append(this@withLinks)
-        for ((start, s) in hits) {
+        for (hit in hits) {
             addLink(
                 LinkAnnotation.Clickable(
                     tag,
                     TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline)),
-                ) { open(s) },
-                start,
-                start + s.length,
+                ) { open(hit.target) },
+                hit.start,
+                hit.end,
             )
         }
     }
@@ -195,14 +190,8 @@ internal fun cleanUrl(text: String, m: MatchResult): String? {
 /** Adds browser link spans over every http(s) URL — phones open an in-app browser, desktop the system
  *  one (see [dev.ccpocket.app.openWebUrl]). Unlike path links this needs no host gate: a URL is
  *  openable from any machine. */
-fun AnnotatedString.withUrlLinks(): AnnotatedString {
-    if (!text.contains("http")) return this
-    val rx = urlRx ?: return this
-    val hits = rx.findAll(text).mapNotNull { m ->
-        cleanUrl(text, m)?.let { m.range.first to it }
-    }.toList()
-    return withLinks(hits, "url") { dev.ccpocket.app.openWebUrl(it) }
-}
+fun AnnotatedString.withUrlLinks(): AnnotatedString =
+    withLinks(webLinks(text), "url") { dev.ccpocket.app.openWebUrl(it) }
 
 /** URL + path link pass against the ambient [LocalPathOpener], memoized per text (exists() hits disk). */
 @Composable
@@ -582,7 +571,11 @@ private fun TableRow(cells: List<String>, cols: Int, color: Color, header: Boole
 internal fun inline(s: String): AnnotatedString = buildAnnotatedString {
     var i = 0
     while (i < s.length) {
-        val link = if (s[i] == '[' && (i == 0 || s[i - 1] != '!')) markdownLinkAt(s, i) else null
+        val link = when {
+            s.startsWith("![", i) -> markdownLinkAt(s, i + 1, image = true)
+            s[i] == '[' && (i == 0 || s[i - 1] != '!') -> markdownLinkAt(s, i)
+            else -> null
+        }
         when {
             link != null -> {
                 val start = length
@@ -608,7 +601,7 @@ internal fun inline(s: String): AnnotatedString = buildAnnotatedString {
 private data class InlineLink(val label: String, val target: String, val end: Int)
 
 /** Balanced destinations preserve parentheses, query strings and fragments; <...> permits spaces. */
-private fun markdownLinkAt(s: String, start: Int): InlineLink? {
+private fun markdownLinkAt(s: String, start: Int, image: Boolean = false): InlineLink? {
     var p = start + 1
     var brackets = 1
     while (p < s.length && brackets > 0) {
@@ -619,7 +612,7 @@ private fun markdownLinkAt(s: String, start: Int): InlineLink? {
         }
         if (brackets > 0) p++
     }
-    if (p >= s.length || p == start + 1 || s.getOrNull(p + 1) != '(') return null
+    if (p >= s.length || (!image && p == start + 1) || s.getOrNull(p + 1) != '(') return null
     val label = s.substring(start + 1, p)
     p += 2
     while (s.getOrNull(p)?.isWhitespace() == true) p++
@@ -639,7 +632,7 @@ private fun markdownLinkAt(s: String, start: Int): InlineLink? {
         p++
     }
     if (p >= s.length || p == targetStart) return null
-    val target = s.substring(targetStart, p)
+    val destination = s.substring(targetStart, p)
         .replace("\\(", "(").replace("\\)", ")").replace("\\<", "<").replace("\\>", ">")
     if (angle) p++
     while (s.getOrNull(p)?.isWhitespace() == true) p++
@@ -653,10 +646,19 @@ private fun markdownLinkAt(s: String, start: Int): InlineLink? {
     }
     if (s.getOrNull(p) != ')') return null
     // Only the destinations the app can handle: web URLs and filesystem paths, not custom schemes.
+    val target = if (destination.startsWith("file:", ignoreCase = true)) {
+        fileLinkPath(destination) ?: return null
+    } else destination
+    // Protocol-relative URLs and Windows shares must not trigger a desktop filesystem lookup.
+    if (target.isNetworkPath()) return null
     val web = target.startsWith("http://") || target.startsWith("https://")
     val drive = target.length >= 3 && target[0].isLetter() && target[1] == ':' && target[2] in "/\\"
     if (!web && !drive && (':' in target.substringBefore('/') || target.startsWith('#'))) return null
-    return InlineLink(label, target, p + 1)
+    // Expose local Markdown images as tap-to-open links without fetching files during rendering.
+    if (image && web) return null
+    val title = label.ifEmpty { fileNameOf(target) }
+    if (title.isEmpty()) return null
+    return InlineLink(title, target, p + 1)
 }
 
 private sealed interface MdBlock {
