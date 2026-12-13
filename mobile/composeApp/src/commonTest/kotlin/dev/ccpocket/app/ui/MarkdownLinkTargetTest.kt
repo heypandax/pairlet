@@ -37,7 +37,7 @@ class MarkdownLinkTargetTest {
     fun relativeAndWindowsDestinationsUseTheSessionDirectoryOnlyForCopy() {
         val entity = recognizeEntities(inline("[说明](docs/readme.md)"), "C:\\work\\project") { true }.single()
         assertEquals("docs/readme.md", entity.target)
-        assertEquals("C:\\work\\project\\docs/readme.md", entity.copyValue)
+        assertEquals("C:\\work\\project\\docs\\readme.md", entity.copyValue)
         val drive = "C:\\work\\project\\readme.md"
         assertEquals(drive, recognizeEntities(inline("[Windows]($drive)"), "/other") { true }.single().copyValue)
     }

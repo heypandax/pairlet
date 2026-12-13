@@ -7,7 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.geometry.Offset
 import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.app.resources.Res
-import dev.ccpocket.app.resources.quota_title_generic
+import dev.ccpocket.app.resources.quota_title
 import dev.ccpocket.app.theme.PocketTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +16,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.getString
 import kotlin.test.Test
-import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import dev.ccpocket.protocol.AgentKind
 
 @OptIn(ExperimentalTestApi::class)
 class DesktopUsageSheetTest {
@@ -34,8 +35,8 @@ class DesktopUsageSheetTest {
                 override fun setSidebarCollapsed(v: Boolean) { collapsedState = v }
             }
             setContent { PocketTheme { DesktopApp(model) } }
-            val title = runBlocking { getString(Res.string.quota_title_generic) }
-            runOnIdle { repo.usageSheetRequested.value = true }
+            val title = runBlocking { getString(Res.string.quota_title) }
+            runOnIdle { repo.usageSheetAgent.value = AgentKind.CLAUDE }
             onAllNodesWithText(title).assertCountEquals(1)
             onNodeWithText(title).assertIsDisplayed()
             if (!collapsed) {
@@ -46,7 +47,7 @@ class DesktopUsageSheetTest {
                 onNodeWithText(title).assertIsDisplayed()
             }
             onRoot().performMouseInput { click(Offset(center.x, 10f)) }
-            runOnIdle { assertFalse(repo.usageSheetRequested.value) }
+            runOnIdle { assertNull(repo.usageSheetAgent.value) }
             onNodeWithText(title).assertDoesNotExist()
         } finally { scope.cancel() }
     }

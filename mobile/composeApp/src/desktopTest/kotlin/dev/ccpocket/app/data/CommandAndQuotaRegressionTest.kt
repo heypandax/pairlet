@@ -145,7 +145,7 @@ class CommandAndQuotaRegressionTest {
                 sent.clear()
                 val before = pane.messages.toList()
                 assertTrue(repo.sidePanes.sendPrompt(pane, " /usage "))
-                assertTrue(repo.usageSheetRequested.value)
+                assertEquals(agent, repo.usageSheetAgent.value)
                 assertTrue(sent.none { it is SendPrompt })
                 assertEquals(agent, sent.filterIsInstance<ClaudeQuotaGet>().last().agent)
                 assertEquals(before, pane.messages.toList())

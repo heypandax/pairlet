@@ -577,6 +577,10 @@ fun DiffEmptyState(glyph: String, title: String, caption: String?) {
     }
 }
 
+// The daemon distinguishes a missing path from a previously edited file that's now gone.
+internal val FileContent.isMissingFile: Boolean
+    get() = !ok && (error == "that file no longer exists on the computer" || error == "file no longer exists")
+
 /** The File tab's whole body: HTML via the embedded browser, markdown via [MarkdownText] (selectable,
  *  issue #95), base64 images, everything else as selectable highlighted monospace that reflows when
  *  [wrap] is on (else it pans horizontally). [dense] = desktop metrics. [exportSlot] renders under a
@@ -632,7 +636,8 @@ fun FileTabBody(
                     Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(err, color = Tok.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    val message = if (content.isMissingFile) stringResource(Res.string.file_not_found) else err
+                    Text(message, color = Tok.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
                     exportSlot?.invoke()
                 }
             }

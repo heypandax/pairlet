@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -33,6 +34,17 @@ import kotlin.test.Test
  */
 @OptIn(ExperimentalTestApi::class)
 class QuotaStripVisibilityTest {
+
+    @Test fun claudeCommandNeverShowsTheAvailableCodexReading() = runDesktopComposeUiTest(402, 874) {
+        setContent {
+            val scope = rememberCoroutineScope()
+            val repo = remember { PocketRepository(scope).apply { quotaByAgent[AgentKind.CODEX] = codexSnapshot() } }
+            PocketTheme { Box(Modifier.fillMaxSize()) { QuotaSheet(repo, AgentKind.CLAUDE) {} } }
+        }
+        onAllNodes(hasText("Codex", substring = true)).assertCountEquals(0)
+        onAllNodes(hasText("50%", substring = true)).assertCountEquals(0)
+        onAllNodes(hasText("Claude", substring = true)).onFirst().assertExists()
+    }
 
     private fun snapshot() = ClaudeQuota(
         limits = listOf(

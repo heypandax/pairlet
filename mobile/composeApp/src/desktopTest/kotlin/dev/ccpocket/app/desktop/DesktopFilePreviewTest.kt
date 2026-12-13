@@ -27,6 +27,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.asSkiaBitmap
 import dev.ccpocket.app.data.ChatItem
 import dev.ccpocket.app.present
+import dev.ccpocket.app.resources.Res
+import dev.ccpocket.app.resources.file_not_found
+import dev.ccpocket.app.str
 import dev.ccpocket.app.theme.PocketTheme
 import java.io.File
 import kotlin.io.path.createTempDirectory
@@ -109,7 +112,9 @@ class DesktopFilePreviewTest {
                 onNodeWithText("First document").assertDoesNotExist()
                 second.delete()
                 onNodeWithTag("file-preview-refresh").performClick()
-                waitUntil(timeoutMillis = 5_000) { present("file no longer exists") }
+                val missingMessage = str(Res.string.file_not_found)
+                waitUntil(timeoutMillis = 5_000) { present(missingMessage) }
+                onNodeWithText("Second document").assertDoesNotExist()
                 onNodeWithTag("chat").assertIsDisplayed()
             }
         } finally {

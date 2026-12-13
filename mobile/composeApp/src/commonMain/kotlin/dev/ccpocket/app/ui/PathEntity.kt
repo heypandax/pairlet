@@ -60,8 +60,9 @@ fun normalizePath(display: String, cwd: String?): String {
     if (display.startsWith('/') || display.startsWith('~')) return display
     if (display.length >= 2 && display[1] == ':') return display // windows drive, e.g. C:\...
     val base = cwd?.takeIf { it.isNotBlank() } ?: return display
-    val sep = if (base.contains('\\')) "\\" else "/"
-    return base.trimEnd('/', '\\') + sep + display
+    val sep = sepOf(base)
+    // A mixed C:\repo\docs/file.md loses the docs directory when the viewer splits on '\'.
+    return base.trimEnd('/', '\\') + sep + if (sep == '\\') display.replace('/', '\\') else display
 }
 
 /**

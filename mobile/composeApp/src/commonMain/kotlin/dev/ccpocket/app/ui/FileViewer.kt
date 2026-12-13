@@ -251,10 +251,10 @@ fun FileViewerScreen(repo: PocketRepository, onExit: (() -> Unit)? = null, onBac
     val content = repo.viewedFile.value
     val exportable = remember(content) { exportBytesOf(content) }
 
-    // what the copy buttons hand over: an @-completion or typed path is cwd-relative, so resolve it under
-    // the session's workdir — the clipboard should hold an address that still works outside this viewer
-    val copyPath = normalizePath(path, repo.workdir.value)
-    val fileInfo = repo.changedFiles.firstOrNull { it.path == path }
+    // Match the daemon's absolute changed paths and show the same address we copy. Keep the original
+    // relative path on the wire so the daemon resolves it against the real (possibly symlinked) root.
+    val resolvedPath = normalizePath(path, repo.workdir.value)
+    val fileInfo = repo.changedFiles.firstOrNull { it.path == path || it.path == resolvedPath }
     val isImage = isImagePath(path)
     val deleted = fileInfo?.op == "delete"
     var diffTab by rememberDiffTab(path, isImage, deleted, diff)
@@ -269,9 +269,9 @@ fun FileViewerScreen(repo: PocketRepository, onExit: (() -> Unit)? = null, onBac
                 BackTarget(onBack)
                 Column(Modifier.weight(1f)) {
                     Text(fileNameOf(path), color = Tok.tx, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TailPathText(parentDirOf(path), fontSize = 11.sp)
+                    TailPathText(parentDirOf(resolvedPath), fontSize = 11.sp)
                 }
-                CopyPathIconButton(copyPath)
+                CopyPathIconButton(resolvedPath)
                 // share/save whatever the viewer holds (issue #67) — text files ride the sheet too
                 if (exportable != null) TextButton({ shareFile(fileNameOf(path), exportable, content?.mediaType) }) {
                     Icon(Icons.Rounded.IosShare, stringResource(Res.string.file_share), tint = Tok.tx2, modifier = Modifier.size(18.dp))
@@ -327,11 +327,19 @@ fun FileViewerScreen(repo: PocketRepository, onExit: (() -> Unit)? = null, onBac
                 exportSlot = when {
                     repo.exportWaiting.value -> ({ ExportWaitingRow() })
                     exportRequestable(repo.viewedFile.value) -> ({ ExportRequestButton { repo.requestExport() } })
+                    content?.isMissingFile == true -> ({
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton({ repo.openTappedFile(path) }, Modifier.padding(top = 6.dp)) {
+                                Text(stringResource(Res.string.file_retry), color = Tok.accent, fontSize = 13.sp, style = tightCenter(13.sp))
+                            }
+                            CopyPathButton(resolvedPath)
+                        }
+                    })
                     // read-doc-inline handoff (Component 3 error state): an optimistic path tap that can't be
                     // reached — a typo, or a Bash file outside the synced workspace the containment gate won't
                     // serve — lands here. Give it the design's graceful "Copy path instead" escape so a failed
                     // tap is never a dead end (the path is still exactly what you'd paste back to the computer).
-                    repo.viewedFile.value?.ok == false -> ({ CopyPathButton(copyPath) })
+                    repo.viewedFile.value?.ok == false -> ({ CopyPathButton(resolvedPath) })
                     else -> null
                 },
             )
@@ -437,7 +445,7 @@ private fun CopyPathButton(path: String) {
     TextButton({ clipboard.setText(AnnotatedString(path)); copied = true }, Modifier.padding(top = 6.dp)) {
         Text(
             if (copied) stringResource(Res.string.path_copied) else stringResource(Res.string.file_copy_path),
-            color = Tok.muted, fontSize = 13.sp,
+            color = Tok.muted, fontSize = 13.sp, style = tightCenter(13.sp),
         )
     }
 }

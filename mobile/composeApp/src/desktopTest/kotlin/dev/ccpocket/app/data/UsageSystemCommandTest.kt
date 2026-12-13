@@ -18,7 +18,7 @@ class UsageSystemCommandTest {
                 repo.observing.value = true
                 val rows = repo.messages.toList()
                 assertTrue(repo.sendPrompt(" /usage "))
-                assertTrue(repo.usageSheetRequested.value)
+                assertEquals(agent, repo.usageSheetAgent.value)
                 assertEquals(agent, frames.filterIsInstance<ClaudeQuotaGet>().last().agent)
                 assertTrue(frames.none { it is SendPrompt || it is OpenSession })
                 assertEquals(rows, repo.messages.toList())

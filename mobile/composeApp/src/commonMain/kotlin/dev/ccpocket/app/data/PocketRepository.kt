@@ -3361,7 +3361,7 @@ class PocketRepository(
         quotaDeadlines.values.forEach { it.cancel() }; quotaDeadlines.clear(); quotaOutstanding.clear(); quotaRequestIds.clear(); quotaForceRefreshPending.clear()
         quotaByAgent.clear(); quotaLoadingByAgent.clear(); quotaStatusByAgent.clear()
         quotaReset.reset()
-        usageSheetRequested.value = false
+        usageSheetAgent.value = null
         daemonQuotaAgents.value = emptyList() // #348 capability: the next machine re-advertises its own
         connectionDiagnostic?.finish(Outcome.CANCELLED, DiagnosticStage.COMPLETE, ErrorCode.CANCELLED)
         connectionDiagnostic = null; connectionDiagnosticEnded = false
@@ -5912,7 +5912,7 @@ class PocketRepository(
     //  different accounts with different reset clocks, and a single slot would make the last reply to
     //  land silently overwrite the other backend's numbers under whatever label the UI drew last.
     /** System commands are handled locally, including while observing a terminal session. */
-    val usageSheetRequested = mutableStateOf(false)
+    val usageSheetAgent = mutableStateOf<AgentKind?>(null)
     private val quotaReset = QuotaResetController(
         scope = scope,
         canSend = { connected.value && !daemonControlsBlocked },
@@ -7401,7 +7401,7 @@ class PocketRepository(
 
     private fun handleLocalSystemCommand(agent: AgentKind?, text: String): Boolean {
         if (agent == null || text.trim() != "/usage" || agent !in setOf(AgentKind.CLAUDE, AgentKind.CODEX)) return false
-        usageSheetRequested.value = true
+        usageSheetAgent.value = agent
         fetchQuota(agent, forceRefresh = true)
         return true
     }

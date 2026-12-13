@@ -113,6 +113,23 @@ class SessionFilesServiceTest {
     }
 
     @Test
+    fun planned_markdown_path_is_readable_as_soon_as_the_file_is_created() {
+        val transcript = claudeTranscript()
+        val relative = "_local/example-20260101/NOTES.md"
+        val target = tmp.resolve(relative)
+        fun read(path: String) = streamFrames(transcript, tmp.toString(), path, allowChunks = true).single() as FileContent
+
+        assertEquals("that file no longer exists on the computer", read(relative).error)
+        Files.createDirectories(target.parent)
+        Files.writeString(target, "# Context")
+        for (path in listOf(relative, "./$relative", target.toString())) {
+            val reply = read(path)
+            assertEquals(path, reply.path)
+            assertEquals("# Context", reply.text)
+        }
+    }
+
+    @Test
     fun read_refuses_dotdot_symlink_and_absolute_escapes_outside_the_workdir() {
         val proj = Files.createDirectories(tmp.resolve("proj"))
         val secret = Files.writeString(tmp.resolve("secret.txt"), "nope")

@@ -764,7 +764,7 @@ class ResetInventoryTest {
             quotaOutstanding             R R K K K K K K
             quotaRequestIds              R R K K K K K K
             quotaForceRefreshPending     R R K K K K K K
-            usageSheetRequested          R R K K K K K K
+            usageSheetAgent              R R K K K K K K
             daemonUpdateMode             R R K K K K K K
             daemonUpdateStatus           R R K K K K K K
             daemonUpdateRequestId        R R K K K K K K

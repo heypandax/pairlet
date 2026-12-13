@@ -268,21 +268,22 @@ private fun QuotaStripSegment(limit: ClaudeQuotaLimit, bar: Boolean = true) {
  *  SAME components as the desktop popover ([QuotaLimitRow] / [QuotaFreshnessRow]) — one implementation of
  *  "what a limit row looks like", wearing the phone's default faces. */
 @Composable
-fun QuotaSheet(repo: PocketRepository, onDismiss: () -> Unit) {
-    val sections = quotaSections(repo)
+fun QuotaSheet(repo: PocketRepository, agent: AgentKind? = null, onDismiss: () -> Unit) {
+    val sections = quotaSections(repo).filter { agent == null || it.agent == agent }
     // "Claude plan allowance" is the pre-#348 title and stays for a lone Claude sheet; any other
     // composition is titled neutrally and named per section, so a Codex sheet never reads as Claude's.
-    val loneClaude = sections.size == 1 && sections[0].agent == AgentKind.CLAUDE
+    val loneClaude = agent == AgentKind.CLAUDE || sections.size == 1 && sections[0].agent == AgentKind.CLAUDE
     val now by rememberQuotaClock()
     // one footer for the whole sheet, aged from the OLDEST reading on it: with two backends fetched
     // independently the honest headline age is the stalest number the user is looking at, not the freshest
     val fetchedAt = sections.mapNotNull { it.quota.fetchedAt.takeIf { t -> t > 0 } }.minOrNull()
-        ?: repo.claudeQuota.value?.fetchedAt ?: 0
+        ?: 0L
     PocketSheet(onDismiss) {
         Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 16.dp)) {
             val title = when {
                 loneClaude -> stringResource(Res.string.quota_title)
                 sections.size == 1 -> "${stringResource(Res.string.quota_title_generic)} · ${sectionHeading(sections[0])}"
+                agent != null -> "${stringResource(Res.string.quota_title_generic)} · ${agentName(agent)}"
                 else -> stringResource(Res.string.quota_title_generic)
             }
             Text(title, color = Tok.tx, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -304,20 +305,19 @@ fun QuotaSheet(repo: PocketRepository, onDismiss: () -> Unit) {
                 }
             }
             if (sections.isEmpty()) {
-                val agent = repo.sessionAgent.value ?: repo.defaultAgent.value
-                Text(stringResource(if (repo.quotaLoading(agent)) Res.string.quota_loading else Res.string.quota_unavailable), color = Tok.muted, fontSize = 12.sp)
+                val loadingAgent = agent ?: repo.sessionAgent.value ?: repo.defaultAgent.value
+                Text(stringResource(if (repo.quotaLoading(loadingAgent)) Res.string.quota_loading else Res.string.quota_unavailable), color = Tok.muted, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
             }
-            CodexResetCards(repo, now)
+            if (agent == null || agent == AgentKind.CODEX) CodexResetCards(repo, now)
             Spacer(Modifier.height(2.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Tok.hair))
             Spacer(Modifier.height(10.dp))
             QuotaFreshnessRow(
                 fetchedAt = fetchedAt,
                 now = now,
-                // refreshes EVERY backend on the sheet: the button sits under all of them, and refreshing
-                // only one would leave the other's "updated N min ago" pinned while the header moved
-                onRefresh = { repo.fetchAllQuotas(forceRefresh = true) },
+                // A chat command refreshes its own backend; the browse dock covers every account.
+                onRefresh = { if (agent == null) repo.fetchAllQuotas(forceRefresh = true) else repo.fetchQuota(agent, forceRefresh = true) },
                 fontSize = 12.sp,
             )
         }

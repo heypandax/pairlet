@@ -476,7 +476,7 @@ fun App(scope: CoroutineScope) {
             }
             // tap a document → native preview, over whatever screen it was tapped on; below the approval sheet
             DocumentOpener(repo)
-            if (repo.usageSheetRequested.value) QuotaSheet(repo) { repo.usageSheetRequested.value = false }
+            repo.usageSheetAgent.value?.let { agent -> QuotaSheet(repo, agent) { repo.usageSheetAgent.value = null } }
             // AskUserQuestion (ask.questions != null) renders as the docked QuestionCard inside
             // ChatScreen instead — questions are conversation, not a safety gate, and the user
             // should be able to scroll the chat for context while answering.

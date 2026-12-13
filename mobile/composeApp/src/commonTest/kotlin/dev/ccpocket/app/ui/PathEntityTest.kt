@@ -54,7 +54,8 @@ class PathEntityTest {
     @Test
     fun windows_relative_base_joins_with_backslash() {
         val e = kinds("open docs/readme.md please", cwd = "C:\\Users\\me\\project").single()
-        assertEquals("C:\\Users\\me\\project\\docs/readme.md", e.copyValue)
+        assertEquals("C:\\Users\\me\\project\\docs\\readme.md", e.copyValue)
+        assertEquals("C:\\Users\\me\\project\\docs", parentDirOf(e.copyValue))
     }
 
     @Test

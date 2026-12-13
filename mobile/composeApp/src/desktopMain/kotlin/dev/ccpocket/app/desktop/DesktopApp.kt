@@ -267,8 +267,8 @@ fun DesktopApp(
         // any overlay is open, so a popover can neither hide the highlight nor be dropped through
         SplitDropOverlay(drag, model)
         model.usageRepo?.let { repo ->
-            if (repo.usageSheetRequested.value) {
-                dev.ccpocket.app.ui.QuotaSheet(repo) { repo.usageSheetRequested.value = false }
+            repo.usageSheetAgent.value?.let { agent ->
+                dev.ccpocket.app.ui.QuotaSheet(repo, agent) { repo.usageSheetAgent.value = null }
             }
         }
         if (model.showNewSession) {
