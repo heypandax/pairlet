@@ -1,5 +1,8 @@
-What's new in 2.6.7
+What's new in 2.7.0
 
-• Swipe from the left edge to go back from a conversation and keep your draft.
-• Find recently active sessions near the top of the list. Finished terminal sessions show a more accurate activity status.
-• Read Markdown tables containing links without overlapping columns.
+• Find conversations across projects in one list, sorted by the most recent message. Pin or rename a conversation, search, or scroll back through older sessions.
+• Attach photos, videos, and files when starting a task. Take a photo or record a video directly from a new task or an open conversation.
+• Check progress across parallel tasks and see usage for the tool running the current session.
+• For supported Codex models, choose Fast, standard speed, or your computer’s default.
+• Tap local image links to open the correct file, or press and hold to copy its full path. Retry if the file is still being created.
+• Read terminal commands and the Run button more easily in light and dark mode.

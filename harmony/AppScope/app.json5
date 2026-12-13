@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.ccpocket.app",
     "vendor": "ccpocket",
-    "versionCode": 2001004,
-    "versionName": "2.6.7",
+    "versionCode": 2001005,
+    "versionName": "2.7.0",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
