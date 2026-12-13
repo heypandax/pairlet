@@ -1,12 +1,12 @@
 {
-  "version": "2.6.7",
+  "version": "2.7.0",
   "description": "Pairlet (formerly CC Pocket) daemon.",
   "homepage": "https://github.com/heypandax/cc-pocket",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/heypandax/cc-pocket/releases/download/v2.6.7/cc-pocket-daemon-2.6.7-windows-x86_64.zip",
-      "hash": "140534193139a3592198d79bf6cf5e5f97eedb2238aa63e1a030eb1aafce885b"
+      "url": "https://github.com/heypandax/cc-pocket/releases/download/v2.7.0/cc-pocket-daemon-2.7.0-windows-x86_64.zip",
+      "hash": "ac7b21ff26dde094659572866270984bda7c2f150d55d79e3973a408857d3a3a"
     }
   },
   "extract_dir": "cc-pocket-daemon",
