@@ -9,6 +9,7 @@ Pairlet（原名 CC Pocket）是一款开源、本地优先的命令行 AI 编�
 • Kimi Code（Preview）
 • ZCode
 • DeepSeek Harness（窄范围支持）
+• Antigravity CLI
 
 你可以
 • 查看项目、会话、实时输出、工具调用和后台任务

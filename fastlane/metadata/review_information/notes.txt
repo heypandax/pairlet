@@ -2,7 +2,7 @@ Pairlet (formerly CC Pocket and CC Pairlet) is the same app with the same bundle
 
 REVIEW WITHOUT A COMPUTER: read "Before you start" and tap "Agree and continue". On "Connect your computer", tap "Explore the demo instead" ("No computer needed"). "Pair a computer" also has this button. Projects, chat, tool approvals and usage screens run on built-in sample data, without an account, pairing, network dependency or AI calls.
 
-CODING SESSIONS: users separately install and authenticate command-line coding tools on their own computer. Those tools contact their providers with the user's credentials. Prompts and session content between the paired app and daemon are end-to-end encrypted; our relay forwards ciphertext. Default voice dictation uses Apple's Speech framework. The optional alternative sends audio end-to-end encrypted to the user's computer for offline whisper.cpp transcription.
+CODING SESSIONS: users separately install and authenticate command-line coding tools on their own computer. Those tools contact their providers with the user's credentials. Antigravity desktop chats are read-only here; a link opens Google's Remote Control site. Prompts and session content between the paired app and daemon are end-to-end encrypted; our relay forwards ciphertext. Default voice dictation uses Apple's Speech framework. The optional alternative sends audio end-to-end encrypted to the user's computer for offline whisper.cpp transcription.
 
 ATTACHMENTS: In a paired session or a new task, users can choose files, take photos or record video. Capture requires camera access and video also needs microphone access. Sent attachments go to the paired computer for the coding session.
 

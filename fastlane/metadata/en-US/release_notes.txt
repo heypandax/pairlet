@@ -1,8 +1,6 @@
-What's new in 2.7.0
+What's new in 2.8.0
 
-• Find conversations across projects in one list, sorted by the most recent message. Pin or rename a conversation, search, or scroll back through older sessions.
-• Attach photos, videos, and files when starting a task. Take a photo or record a video directly from a new task or an open conversation.
-• Check progress across parallel tasks and see usage for the tool running the current session.
-• For supported Codex models, choose Fast, standard speed, or your computer’s default.
-• Tap local image links to open the correct file, or press and hold to copy its full path. Retry if the file is still being created.
-• Read terminal commands and the Run button more easily in light and dark mode.
+• Mermaid code blocks in replies now appear as diagrams, such as flowcharts, sequence diagrams and Gantt charts. Tap a diagram to enlarge it, or switch back to the source.
+• Use Antigravity CLI on your paired computer: start or continue a session, follow replies and tool calls, answer approval requests, and choose a model. Antigravity desktop sessions can be viewed read-only. Update the Pairlet daemon on your computer first.
+• When a model provider's safeguards decline a request, the chat now says so and suggests starting a new session, instead of reporting a connection problem.
+• Fixed unsent text sometimes disappearing after going back from a chat.

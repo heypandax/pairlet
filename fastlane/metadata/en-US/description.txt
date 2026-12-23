@@ -9,6 +9,7 @@ SUPPORTED AGENTS
 • Kimi Code (Preview)
 • ZCode
 • DeepSeek Harness (narrow support)
+• Antigravity CLI
 
 WHAT YOU CAN DO
 • See projects, sessions, live output, tool calls, and background work
