@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import dev.ccpocket.app.resources.*
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.AgentModePreset
 import dev.ccpocket.protocol.CLAUDE_PERMISSION_MODE_AUTO
@@ -289,7 +290,7 @@ fun StartSessionModeSheet(
     agent: AgentKind = AgentKind.CLAUDE,
     computer: String? = null,
     autoAvailable: Boolean = false,
-    availableAgents: List<AgentKind> = AgentKind.entries,
+    availableAgents: List<AgentKind> = AGENT_DISPLAY_ORDER,
     modelsFor: (AgentKind) -> List<ModelChoice> = { emptyList() },
     defaultModelFor: (AgentKind) -> String? = { null },
     /** Why [modelsFor]'s rows are only a built-in fallback ([codexCatalogNote]); null = nothing to explain. */

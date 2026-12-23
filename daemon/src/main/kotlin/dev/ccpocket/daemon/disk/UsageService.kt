@@ -36,6 +36,8 @@ import kotlin.io.path.isDirectory
  *  - dsh (DeepSeek Harness) turns from each `~/.dsh/sessions/**/session.jsonl[.zstd]`'s `assistant/message`
  *    events (issue #279). No cost either — dsh stamps none, and an estimate from a price table would be
  *    worse than the blank the App already renders.
+ *  - Antigravity turns from `~/.gemini/{antigravity-cli,antigravity}/brain/<uuid>/.system_generated/logs/transcript.jsonl`
+ *    (`PLANNER_RESPONSE` and `CHECKPOINT` token records). No cost is stamped.
  *
  * [aggregate] can be scoped to ONE backend ([AgentKind] filter, issue #258); the default null keeps the
  * all-backends total. A filtered run doesn't even touch the other backends' disks.
@@ -60,6 +62,8 @@ object UsageService {
             { since -> runCatching { dev.ccpocket.daemon.kimi.KimiUsageScanner.usageRecords(since) }.getOrDefault(emptyList()) },
         dshRecords: (sinceEpochMs: Long) -> List<dev.ccpocket.daemon.dsh.DshUsageScanner.UsageRecord> =
             { since -> runCatching { dev.ccpocket.daemon.dsh.DshUsageScanner.usageRecords(since) }.getOrDefault(emptyList()) },
+        antigravityRecords: (sinceEpochMs: Long) -> List<dev.ccpocket.daemon.antigravity.AntigravityUsageScanner.UsageRecord> =
+            { since -> runCatching { dev.ccpocket.daemon.antigravity.AntigravityUsageScanner.usageRecords(since) }.getOrDefault(emptyList()) },
         agent: AgentKind? = null,
     ): Usage {
         val span = days.coerceIn(1, 90)
@@ -261,6 +265,12 @@ object UsageService {
         // reasoning into output — so the columns arrive on the same footing as every other backend's.
         if (agent == null || agent == AgentKind.DSH) for (r in dshRecords(prevStartEpochMs)) {
             add(r.id, r.whenEpochMs, r.model, AgentKind.DSH, r.input, r.output, r.cacheCreation, r.cacheRead)
+        }
+
+        // ── Antigravity turns: token records from CLI and Desktop App transcripts under ~/.gemini.
+        // input_tokens and cache_read_tokens are disjoint on disk, matching Claude/OpenCode/ZCode.
+        if (agent == null || agent == AgentKind.ANTIGRAVITY) for (r in antigravityRecords(prevStartEpochMs)) {
+            add(r.id, r.whenEpochMs, r.model, AgentKind.ANTIGRAVITY, r.input, r.output, r.cacheCreation, r.cacheRead)
         }
 
         val trend = (0 until span).map { i ->

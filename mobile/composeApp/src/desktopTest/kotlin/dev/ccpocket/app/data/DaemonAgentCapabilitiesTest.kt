@@ -1,6 +1,7 @@
 package dev.ccpocket.app.data
 
 import dev.ccpocket.protocol.AGENT_WIRE_DSH
+import dev.ccpocket.protocol.AGENT_WIRE_ANTIGRAVITY
 import dev.ccpocket.protocol.AGENT_WIRE_ZCODE
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.DaemonInfo
@@ -60,10 +61,31 @@ class DaemonAgentCapabilitiesTest {
     }
 
     @Test
+    fun antigravityOpenIsRefusedUntilDaemonAdvertisesIt() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val sent = mutableListOf<Frame>()
+        val repo = PocketRepository(scope).apply { onSendForTest = { sent += it } }
+        try {
+            assertFalse(repo.supportsAgent(AgentKind.ANTIGRAVITY))
+            assertFalse(repo.openSession("/tmp/old-daemon", agent = AgentKind.ANTIGRAVITY))
+            assertTrue(sent.filterIsInstance<OpenSession>().isEmpty())
+            assertFalse(repo.opening.value, "a locally refused open must not leave a loading state")
+
+            repo.receiveForTest(DaemonInfo(supportedAgents = listOf(AGENT_WIRE_ANTIGRAVITY)))
+
+            assertTrue(repo.supportsAgent(AgentKind.ANTIGRAVITY))
+            assertTrue(repo.openSession("/tmp/new-daemon", agent = AgentKind.ANTIGRAVITY))
+            assertEquals(AgentKind.ANTIGRAVITY, sent.filterIsInstance<OpenSession>().single().agent)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun legacyAgentsRemainSendableWithoutAnAdvertisement() {
-        // ZCode and DSH are the two post-baseline agents: both are deny-by-omission, so neither belongs
+        // Agents introduced after the baseline require explicit advertisement and do not belong
         // in the set that an old daemon must still accept.
-        AgentKind.entries.filterNot { it == AgentKind.ZCODE || it == AgentKind.DSH }.forEach { agent ->
+        AgentKind.entries.filterNot { it == AgentKind.ZCODE || it == AgentKind.DSH || it == AgentKind.ANTIGRAVITY }.forEach { agent ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
             val sent = mutableListOf<Frame>()
             val repo = PocketRepository(scope).apply { onSendForTest = { sent += it } }

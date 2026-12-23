@@ -20,9 +20,13 @@ class AcpApprovals(private val rpc: AcpRpc) {
     private val pending = ConcurrentHashMap<String, Pending>()
 
     /** Record a permission request; returns the ask id the card carries (the request id's own text). */
-    fun register(rpcId: JsonElement, params: JsonObject?): String {
+    fun register(rpcId: JsonElement, params: JsonObject?, onceOnly: Boolean = false): String {
         val askId = askIdOf(rpcId)
-        pending[askId] = Pending(rpcId, params?.arr("options") ?: JsonArray(emptyList()))
+        val options = params?.arr("options") ?: JsonArray(emptyList())
+        val allowed = if (onceOnly) JsonArray(options.filter {
+            (it as? JsonObject)?.str("kind") in setOf("allow_once", "reject_once")
+        }) else options
+        pending[askId] = Pending(rpcId, allowed)
         return askId
     }
 

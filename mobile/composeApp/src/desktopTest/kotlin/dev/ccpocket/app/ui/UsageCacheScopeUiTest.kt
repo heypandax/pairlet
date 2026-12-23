@@ -17,7 +17,9 @@ import dev.ccpocket.app.resources.usage_scope_all_agents
 import dev.ccpocket.app.resources.usage_scope_no_filter
 import dev.ccpocket.app.str
 import dev.ccpocket.app.theme.PocketTheme
+import dev.ccpocket.protocol.AGENT_WIRE_ANTIGRAVITY
 import dev.ccpocket.protocol.AgentKind
+import dev.ccpocket.protocol.DaemonInfo
 import dev.ccpocket.protocol.Usage
 import dev.ccpocket.protocol.UsageDay
 import dev.ccpocket.protocol.UsageModel
@@ -134,5 +136,27 @@ class UsageCacheScopeUiTest {
         assertPresent("92%", substring = true) // the percentage itself still renders, from the today fields
         assertFalse(present(str(Res.string.usage_cache_ratio, "1.2M", "1.3M"), substring = true))
         assertFalse(present("tokens", substring = true), "no half-built traceability line")
+    }
+
+    @Test
+    fun antigravityChipAppearsAndFiltersUsageWhenDaemonSupportsIt() = runDesktopComposeUiTest(402, 874) {
+        mainClock.autoAdvance = false
+        val repo = repoWith(snapshot(), filterable = true).apply {
+            receiveForTest(DaemonInfo(supportedAgents = listOf(AGENT_WIRE_ANTIGRAVITY), supportsUsageAgentFilter = true))
+        }
+        setContent(harness(repo))
+        advanceFrameAndWait()
+
+        assertPresent(agentName(AgentKind.ANTIGRAVITY))
+        onAllNodes(hasText(agentName(AgentKind.ANTIGRAVITY))).onFirst().performClick()
+        advanceFrameAndWait()
+
+        repo.receiveForTest(
+            snapshot().copy(models = listOf(UsageModel("gemini-4-neon-high", 1_300_000, AgentKind.ANTIGRAVITY))),
+        )
+        advanceFrameAndWait()
+
+        assertPresent("${str(Res.string.usage_cache)} · today · ${agentName(AgentKind.ANTIGRAVITY)}", substring = true)
+        assertPresent("gemini-4-neon-high")
     }
 }

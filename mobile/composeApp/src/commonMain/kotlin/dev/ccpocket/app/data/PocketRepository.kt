@@ -214,6 +214,7 @@ import dev.ccpocket.protocol.DeletePreset
 import dev.ccpocket.protocol.FetchAuthStatus
 import dev.ccpocket.protocol.FetchModels
 import dev.ccpocket.protocol.AGENT_WIRE_DSH
+import dev.ccpocket.protocol.AGENT_WIRE_ANTIGRAVITY
 import dev.ccpocket.protocol.AGENT_WIRE_KIMI
 import dev.ccpocket.protocol.AGENT_WIRE_OPENCODE
 import dev.ccpocket.protocol.AGENT_WIRE_ZCODE
@@ -710,6 +711,7 @@ class PocketRepository(
     private val defaultKimiEffort = mutableStateOf(loadScopedDefaultEffort(K_DEFAULT_KIMI_EFFORT))
     private val defaultZCodeEffort = mutableStateOf(loadScopedDefaultEffort(K_DEFAULT_ZCODE_EFFORT))
     private val defaultDshEffort = mutableStateOf(loadScopedDefaultEffort(K_DEFAULT_DSH_EFFORT))
+    private val defaultAntigravityEffort = mutableStateOf(SecureStore.getString(K_DEFAULT_ANTIGRAVITY_EFFORT)?.takeIf(String::isNotEmpty))
 
     /**
      * One-time compatibility migration from the build where every backend read the same effort preference.
@@ -736,6 +738,7 @@ class PocketRepository(
         AgentKind.KIMI -> defaultKimiEffort.value
         AgentKind.ZCODE -> defaultZCodeEffort.value
         AgentKind.DSH -> defaultDshEffort.value
+        AgentKind.ANTIGRAVITY -> defaultAntigravityEffort.value
     }
     /** Default Codex service tier for new sessions (`priority` = Fast); null follows the account default. */
     val defaultServiceTier = mutableStateOf(SecureStore.getString(K_DEFAULT_SERVICE_TIER)?.takeIf { it.isNotEmpty() })
@@ -753,6 +756,7 @@ class PocketRepository(
     /** DSH (issue #255) has no model switching in v1, so this stays null in practice. It exists anyway so the
      *  scoped-storage invariant holds structurally: nothing can fall through to another backend's key. */
     private val defaultDshModel = mutableStateOf(SecureStore.getString(K_DEFAULT_DSH_MODEL)?.takeIf { it.isNotEmpty() })
+    private val defaultAntigravityModel = mutableStateOf(SecureStore.getString(K_DEFAULT_ANTIGRAVITY_MODEL)?.takeIf { it.isNotEmpty() })
 
     fun defaultModelFor(agent: AgentKind): String? = when (agent) {
         // stored verbatim: a bare alias follows the CLI's own resolution, a full id is the user's explicit pin
@@ -762,6 +766,7 @@ class PocketRepository(
         AgentKind.KIMI -> defaultKimiModel.value
         AgentKind.ZCODE -> defaultZCodeModel.value
         AgentKind.DSH -> defaultDshModel.value
+        AgentKind.ANTIGRAVITY -> defaultAntigravityModel.value
     }
 
     /** Persisted context-window override (tokens) used as the usage statusline's denominator, or null to follow
@@ -2754,6 +2759,7 @@ class PocketRepository(
             AgentKind.KIMI -> defaultKimiEffort to K_DEFAULT_KIMI_EFFORT
             AgentKind.ZCODE -> defaultZCodeEffort to K_DEFAULT_ZCODE_EFFORT
             AgentKind.DSH -> defaultDshEffort to K_DEFAULT_DSH_EFFORT
+            AgentKind.ANTIGRAVITY -> defaultAntigravityEffort to K_DEFAULT_ANTIGRAVITY_EFFORT
         }
         if (v == state.value) return
         state.value = v
@@ -2778,6 +2784,7 @@ class PocketRepository(
             AgentKind.KIMI -> defaultKimiModel
             AgentKind.ZCODE -> defaultZCodeModel
             AgentKind.DSH -> defaultDshModel
+            AgentKind.ANTIGRAVITY -> defaultAntigravityModel
         }
         if (v == state.value) return
         state.value = v
@@ -2790,6 +2797,7 @@ class PocketRepository(
                 AgentKind.KIMI -> K_DEFAULT_KIMI_MODEL
                 AgentKind.ZCODE -> K_DEFAULT_ZCODE_MODEL
                 AgentKind.DSH -> K_DEFAULT_DSH_MODEL
+                AgentKind.ANTIGRAVITY -> K_DEFAULT_ANTIGRAVITY_MODEL
             },
             v ?: "",
         )
@@ -3531,6 +3539,7 @@ class PocketRepository(
         defaultKimiEffort.value = from.defaultKimiEffort.value
         defaultZCodeEffort.value = from.defaultZCodeEffort.value
         defaultDshEffort.value = from.defaultDshEffort.value
+        defaultAntigravityEffort.value = from.defaultAntigravityEffort.value
         defaultServiceTier.value = from.defaultServiceTier.value
         defaultModel.value = from.defaultModel.value
         defaultCodexModel.value = from.defaultCodexModel.value
@@ -3538,6 +3547,7 @@ class PocketRepository(
         defaultKimiModel.value = from.defaultKimiModel.value
         defaultZCodeModel.value = from.defaultZCodeModel.value
         defaultDshModel.value = from.defaultDshModel.value
+        defaultAntigravityModel.value = from.defaultAntigravityModel.value
         // This repository keeps the promoted MACHINE's capability catalog. Reconcile the shell defaults
         // copied from the outgoing machine against that truth now, so Settings and the next OpenSession
         // cannot disagree until another ModelsList happens to arrive.
@@ -3824,7 +3834,7 @@ class PocketRepository(
 
     /** What this build declares to the daemon. One definition, because it is sent from two places. */
     private fun clientCaps() =
-        ClientCaps(supportsAgents = listOf(AGENT_WIRE_OPENCODE, AGENT_WIRE_KIMI, AGENT_WIRE_ZCODE, AGENT_WIRE_DSH), supportsApprovalV2 = true, supportsDiagnostics = true, supportsProjectPins = true, supportsManagedSessions = true, supportsToolOutcomes = true, maxFrameBytes = dev.ccpocket.app.net.RelayE2EConnection.MAX_FRAME_BYTES, supportsVoiceMemo = true, supportsSessionObservationV1 = true, supportsSessionProgress = true,
+        ClientCaps(supportsAgents = listOf(AGENT_WIRE_OPENCODE, AGENT_WIRE_KIMI, AGENT_WIRE_ZCODE, AGENT_WIRE_DSH, AGENT_WIRE_ANTIGRAVITY), supportsApprovalV2 = true, supportsDiagnostics = true, supportsProjectPins = true, supportsManagedSessions = true, supportsToolOutcomes = true, maxFrameBytes = dev.ccpocket.app.net.RelayE2EConnection.MAX_FRAME_BYTES, supportsVoiceMemo = true, supportsSessionObservationV1 = true, supportsSessionProgress = true,
             // lean history (SLOW-LINK-RESILIENCE §6): both are promises about what the chat UI does, so they
             // follow the UI that is running — see [leanHistory]
             supportsImagePreviews = leanHistory, supportsShortHistoryWindow = leanHistory,
@@ -9637,6 +9647,7 @@ class PocketRepository(
         const val K_DEFAULT_KIMI_EFFORT = "default_session_effort_kimi" // SecureStore: Kimi-only effort
         const val K_DEFAULT_ZCODE_EFFORT = "default_session_effort_zcode" // SecureStore: ZCode-only thought level
         const val K_DEFAULT_DSH_EFFORT = "default_session_effort_dsh" // SecureStore: DSH-only effort (issue #255)
+        const val K_DEFAULT_ANTIGRAVITY_EFFORT = "default_session_effort_antigravity"
         const val K_DEFAULT_SERVICE_TIER = "default_session_service_tier" // Codex `priority` = Fast; "" = account default
         const val K_DEFAULT_MODEL = "default_session_model"   // SecureStore: Claude model id for new sessions ("" = CLI default)
         const val K_DEFAULT_CODEX_MODEL = "default_session_model_codex" // SecureStore: Codex model id for new sessions
@@ -9644,6 +9655,7 @@ class PocketRepository(
         const val K_DEFAULT_KIMI_MODEL = "default_session_model_kimi" // SecureStore: Kimi model alias for new sessions (issue #206)
         const val K_DEFAULT_ZCODE_MODEL = "default_session_model_zcode" // SecureStore: ZCode model id for new sessions (issue #228)
         const val K_DEFAULT_DSH_MODEL = "default_session_model_dsh" // SecureStore: DSH model id — reserved; v1 has no model switching (issue #255)
+        const val K_DEFAULT_ANTIGRAVITY_MODEL = "default_session_model_antigravity"
         private val LEGACY_EFFORT_OPTIONS = listOf("low", "medium", "high", "xhigh", "max")
         const val K_CONTEXT_WINDOW_OVERRIDE = "context_window_override" // SecureStore: LEGACY global statusline denominator in tokens ("" = follow derived window); now the fallback tier under K_CONTEXT_WINDOW_OVERRIDES
         const val K_CONTEXT_WINDOW_OVERRIDES = "context_window_overrides" // SecureStore: TSV modelId\ttokens per line — per-model denominators (issue #169)

@@ -123,6 +123,7 @@ import dev.ccpocket.app.ui.agentColor
 import dev.ccpocket.app.ui.agentName
 import dev.ccpocket.app.ui.agentTintBorder
 import dev.ccpocket.app.ui.agentTintFill
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.AgentPresetInfo
 import dev.ccpocket.protocol.CLAUDE_PERMISSION_MODE_AUTO
@@ -154,7 +155,7 @@ internal fun desktopModeChoices(agent: AgentKind, autoAvailable: Boolean = false
     // divergence, not a design: picking "Accept edits" here started the session on plain DEFAULT and the
     // label lied about it for the session's whole life.
     AgentKind.KIMI, AgentKind.DSH -> CLAUDE_MODES.filterNot { it.mode == PermissionMode.ACCEPT_EDITS }
-    AgentKind.CODEX, AgentKind.OPENCODE, AgentKind.ZCODE -> CLAUDE_MODES
+    AgentKind.CODEX, AgentKind.OPENCODE, AgentKind.ZCODE, AgentKind.ANTIGRAVITY -> CLAUDE_MODES
 }
 
 /**
@@ -213,9 +214,9 @@ internal const val CATALOG_PATH_DEBOUNCE_MS = 700L
 fun NewSessionPopover(
     initialPath: String,
     defaultAgent: AgentKind = AgentKind.CLAUDE,
-    // Same default as mobile's ConfigureSessionSheet: the full enum, narrowed by the host to what the
+    // Same default as mobile's ConfigureSessionSheet: every backend in display order, narrowed by the host to what the
     // connected daemon accepts (issue #252 — a desktop-only whitelist here silently dropped Kimi).
-    availableAgents: List<AgentKind> = AgentKind.entries,
+    availableAgents: List<AgentKind> = AGENT_DISPLAY_ORDER,
     defaultMode: PermissionMode = PermissionMode.DEFAULT,
     defaultPermissionMode: String? = null,
     autoAvailable: Boolean = false,
@@ -686,6 +687,7 @@ fun ModelPopover(model: DesktopModel, onDismiss: () -> Unit) {
             // contract as Kimi/ZCode. The switch is applied LIVE by the daemon (`session.selectModel`) —
             // there is no relaunch behind these rows.
             AgentKind.DSH -> model.modelsForAgent(AgentKind.DSH).map { it to it }
+            AgentKind.ANTIGRAVITY -> model.modelsForAgent(AgentKind.ANTIGRAVITY).map { it to it }
             // Claude keeps its static alias rows (labels + the 1M/200K semantics live in the shared
             // table) — the daemon's list for Claude is config-default + the same aliases anyway.
             AgentKind.CLAUDE -> CLAUDE_MODEL_OPTIONS.map { (label, alias) -> label to alias }

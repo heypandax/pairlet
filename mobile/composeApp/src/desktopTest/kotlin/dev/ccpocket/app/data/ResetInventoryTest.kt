@@ -460,6 +460,7 @@ class ResetInventoryTest {
             defaultKimiEffort            K K K K K K K K
             defaultZCodeEffort           K K K K K K K K
             defaultDshEffort             K K K K K K K K
+            defaultAntigravityEffort     K K K K K K K K
             defaultServiceTier           K K K K K K K K
             defaultModel                 K K K K K K K K
             defaultCodexModel            K K K K K K K K
@@ -467,6 +468,7 @@ class ResetInventoryTest {
             defaultKimiModel             K K K K K K K K
             defaultZCodeModel            K K K K K K K K
             defaultDshModel              K K K K K K K K
+            defaultAntigravityModel      K K K K K K K K
             contextWindowOverride        K K K K K K K K
             contextWindowOverrides       K K K K K K K K
             defaultAgent                 K K K K K K K K

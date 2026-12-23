@@ -245,17 +245,18 @@ class ClientCapsFilterTest {
             UsageModel("anthropic/glm-5", 120, AgentKind.ZCODE),
             UsageModel("kimi-code/k3", 80, AgentKind.KIMI),
             UsageModel("deepseek-chat", 40, AgentKind.DSH), // issue #255: newest post-baseline agent
+            UsageModel("gemini-4-neon-high", 50, AgentKind.ANTIGRAVITY),
         )
         for (caps in listOf(null, undeclared())) {
             val gated = RequestRouter.gateUsageAgents(reply, caps)
-            assertEquals(4, gated.models.size, "row COUNT never changes — only the badge degrades")
+            assertEquals(5, gated.models.size, "row COUNT never changes — only the badge degrades")
             assertTrue(gated.models.all { it.agent == AgentKind.CLAUDE })
             // the honest parts of the row survive: model id, tokens, and the window statistics
             assertEquals(
-                listOf("claude-opus-5", "anthropic/glm-5", "kimi-code/k3", "deepseek-chat"),
+                listOf("claude-opus-5", "anthropic/glm-5", "kimi-code/k3", "deepseek-chat", "gemini-4-neon-high"),
                 gated.models.map { it.model },
             )
-            assertEquals(listOf(100L, 120L, 80L, 40L), gated.models.map { it.tokens })
+            assertEquals(listOf(100L, 120L, 80L, 40L, 50L), gated.models.map { it.tokens })
             assertEquals(reply.tokensToday, gated.tokensToday)
             assertEquals(reply.days, gated.days)
         }
@@ -268,9 +269,10 @@ class ClientCapsFilterTest {
             UsageModel("kimi-code/k3", 80, AgentKind.KIMI),
             UsageModel("openai/gpt-5.1", 60, AgentKind.OPENCODE),
             UsageModel("deepseek-chat", 40, AgentKind.DSH),
+            UsageModel("gemini-4-neon-high", 50, AgentKind.ANTIGRAVITY),
         )
         val modern = RequestRouter.ClientCapsHolder().apply {
-            supportsOpencode = true; supportsKimi = true; supportsZcode = true; supportsDsh = true
+            supportsOpencode = true; supportsKimi = true; supportsZcode = true; supportsDsh = true; supportsAntigravity = true
         }
         assertEquals(reply, RequestRouter.gateUsageAgents(reply, modern), "a declared peer's reply is returned as-is")
     }

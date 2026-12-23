@@ -140,7 +140,7 @@ fun modeChoiceSet(agent: AgentKind): ModeChoiceSet = when (agent) {
     AgentKind.CLAUDE -> ModeChoiceSet.CLAUDE_LADDER
     AgentKind.CODEX -> ModeChoiceSet.CODEX_PRESETS
     AgentKind.KIMI -> ModeChoiceSet.KIMI_LADDER
-    AgentKind.ZCODE -> ModeChoiceSet.CLAUDE_LADDER
+    AgentKind.ZCODE, AgentKind.ANTIGRAVITY -> ModeChoiceSet.CLAUDE_LADDER
     // DSH (issue #255): shares Kimi's shape, and for the same reason — see [agentModeChoices].
     AgentKind.DSH -> ModeChoiceSet.KIMI_LADDER
     AgentKind.OPENCODE -> ModeChoiceSet.OPENCODE_AUTOMATIC
@@ -188,7 +188,7 @@ fun agentModeChoices(
         ModeChoice(PermissionMode.PLAN),
         ModeChoice(PermissionMode.BYPASS_PERMISSIONS, danger = true),
     )
-    AgentKind.ZCODE -> listOf(
+    AgentKind.ZCODE, AgentKind.ANTIGRAVITY -> listOf(
         ModeChoice(PermissionMode.DEFAULT),
         ModeChoice(PermissionMode.ACCEPT_EDITS),
         ModeChoice(PermissionMode.PLAN),
@@ -212,7 +212,7 @@ fun agentModeChoices(
 fun agentDefaultMode(agent: AgentKind): PermissionMode = when (agent) {
     AgentKind.OPENCODE -> PermissionMode.BYPASS_PERMISSIONS
     // exhaustive (no `else`) so a new backend's fallback rung is a decision, not an accident
-    AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH -> PermissionMode.DEFAULT
+    AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH, AgentKind.ANTIGRAVITY -> PermissionMode.DEFAULT
 }
 
 /**

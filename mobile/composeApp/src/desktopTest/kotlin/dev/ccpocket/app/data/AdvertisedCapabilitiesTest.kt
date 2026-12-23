@@ -31,6 +31,11 @@ internal fun currentDaemonModels(agent: AgentKind): ModelsList = when (agent) {
             ModelCapabilities("gpt-5.5", serviceTiers = listOf(ModelServiceTier("priority", "Fast"))),
         ),
     )
+    AgentKind.ANTIGRAVITY -> ModelsList(
+        agent = agent,
+        models = listOf("gemini-4-neon"),
+        modelCapabilities = listOf(ModelCapabilities("gemini-4-neon", reasoningEfforts = listOf("high"))),
+    )
     AgentKind.DSH -> ModelsList(
         agent = agent,
         models = listOf("deepseek-v4"),
@@ -46,7 +51,7 @@ internal fun oldDaemonModels(agent: AgentKind): ModelsList =
 /**
  * The client gates that moved from "is this Claude / Codex" to "what did the daemon advertise".
  *
- * Every case runs all six backends twice: against the lists today's daemon really sends (the per-backend
+ * Every case runs all backends twice: against the lists today's daemon really sends (the per-backend
  * ModelService answers) and against an older daemon that omits the capability fields. In both the result
  * must equal the legacy name-based answer — the move is an equivalence, not a behaviour change.
  */

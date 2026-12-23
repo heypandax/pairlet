@@ -8,6 +8,8 @@ import dev.ccpocket.daemon.codex.CodexTranscriptScanner
 import dev.ccpocket.daemon.disk.TranscriptReplay
 import dev.ccpocket.daemon.disk.TranscriptScanner
 import dev.ccpocket.protocol.AgentKind
+import dev.ccpocket.daemon.antigravity.AntigravityStore
+import dev.ccpocket.daemon.antigravity.AntigravityTranscript
 import dev.ccpocket.protocol.ConvoHistory
 import dev.ccpocket.protocol.ObservationBinding
 import dev.ccpocket.protocol.ObservedProgress
@@ -259,11 +261,20 @@ class ObserveSession(
 
         companion object {
             fun forAgent(agent: AgentKind): Reader = when (agent) {
+                AgentKind.ANTIGRAVITY -> AntigravityReader
                 AgentKind.CODEX -> CodexReader()
                 AgentKind.CLAUDE -> ClaudeReader
                 else -> InertReader // no per-session file → never admitted to observe (SessionRegistry)
             }
         }
+    }
+
+    private object AntigravityReader : Reader {
+        override fun slice(file: Path, sinceSeq: Long?) = AntigravityTranscript.slice(file, sinceSeq)
+        override fun page(file: Path, beforeSeq: Long, limit: Int) = AntigravityTranscript.page(file, beforeSeq, limit)
+        override fun state(file: Path) = ObservedState(null, null, null)
+        override fun title(file: Path, workdir: String, sessionId: String) =
+            AntigravityStore().title(workdir, sessionId)
     }
 
     private class CodexReader : Reader {

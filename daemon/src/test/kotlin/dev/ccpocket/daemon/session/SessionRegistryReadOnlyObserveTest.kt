@@ -67,6 +67,26 @@ class SessionRegistryReadOnlyObserveTest {
         transcriptResolver = { agent, _, s -> if (agent == AgentKind.CODEX && s == sid) rollout else null },
     ).also { it.observationPolicy = { _, _, _ -> policy } }
 
+    @Test
+    fun antigravityDesktopAlwaysOpensReadOnlyAndCannotBeTakenOver() = runBlocking<Unit> {
+        val id = dev.ccpocket.protocol.ANTIGRAVITY_APP_PREFIX + UUID.randomUUID()
+        rollout.writeText("""{"type":"PLANNER_RESPONSE","content":"hello"}""" + "\n")
+        val r = SessionRegistry(scope, backends = emptyMap(), transcriptResolver = { a, _, s ->
+            if (a == AgentKind.ANTIGRAVITY && s == id) rollout else null
+        })
+        val c = Capture()
+        val request = OpenSession(workdir, id, agent = AgentKind.ANTIGRAVITY)
+        val phone = sink("dev:phone", c)
+        assertEquals("", r.open(request, phone, peerSupportsAntigravity = false))
+        assertEquals("unsupported", c.last<PocketError>()?.code)
+        assertEquals("", r.open(request.copy(takeOver = true), phone))
+        assertEquals(ObservationErrors.READ_ONLY, c.last<PocketError>()?.code)
+        val key = r.open(request, phone, peerSupportsObservation = true)
+        assertTrue(r.observing(key))
+        assertTrue(awaitLive(c).observation?.readOnly == true)
+        assertFalse(r.isLiveSession(id))
+    }
+
     private fun writeRollout(ended: Boolean) {
         rollout.writeText(
             """

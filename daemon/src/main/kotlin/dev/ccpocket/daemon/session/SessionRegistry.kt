@@ -360,7 +360,8 @@ class SessionRegistry(
 
     /** Why a session may not be controlled right now, or null when it may. Evaluated per request, never cached. */
     private fun controlRefusal(agent: AgentKind, workdir: String, sessionId: String): String? =
-        when (val lookup = observationPolicy?.invoke(agent, workdir, sessionId) ?: dev.ccpocket.daemon.disk.ObservationLookup.Unbound) {
+        if (sessionId.startsWith(dev.ccpocket.protocol.ANTIGRAVITY_APP_PREFIX)) "Antigravity App sessions are read-only"
+        else when (val lookup = observationPolicy?.invoke(agent, workdir, sessionId) ?: dev.ccpocket.daemon.disk.ObservationLookup.Unbound) {
             dev.ccpocket.daemon.disk.ObservationLookup.Unbound -> null
             is dev.ccpocket.daemon.disk.ObservationLookup.Bound -> if (lookup.binding.readOnly) "this session is observed read-only (bound to an outside task); act on it in its own app" else null
             is dev.ccpocket.daemon.disk.ObservationLookup.Unavailable -> "the managed-session store cannot be read (${lookup.reason}); control is refused until it is repaired"
@@ -381,6 +382,7 @@ class SessionRegistry(
         peerSupportsKimi: Boolean = true,
         peerSupportsZcode: Boolean = true,
         peerSupportsDsh: Boolean = true,
+        peerSupportsAntigravity: Boolean = true,
         bridgeAllowedCommands: List<String> = emptyList(),
         // issue #242: a BRIDGE's session-stable context preamble (chat/project/capability boundary), appended
         // to the agent's system prompt on every launch of this conversation. Null for owner/guest opens.
@@ -407,7 +409,7 @@ class SessionRegistry(
         try {
             return openClaimed(
                 openClaim, open, sink, origin, pathScope, peerSupportsOpencode, peerSupportsKimi, peerSupportsZcode,
-                peerSupportsDsh, bridgeAllowedCommands, bridgeContextPreamble, ownerBypass, headless,
+                peerSupportsDsh, peerSupportsAntigravity, bridgeAllowedCommands, bridgeContextPreamble, ownerBypass, headless,
                 announcedWorkdir, askOriginLabel, peerSupportsObservation,
             )
         } finally {
@@ -432,6 +434,7 @@ class SessionRegistry(
         peerSupportsKimi: Boolean,
         peerSupportsZcode: Boolean,
         peerSupportsDsh: Boolean,
+        peerSupportsAntigravity: Boolean,
         bridgeAllowedCommands: List<String>,
         bridgeContextPreamble: String?,
         ownerBypass: Boolean,
@@ -447,6 +450,13 @@ class SessionRegistry(
         // correction a Codex rollout is opened by the Claude backend, so both the badge and replay are
         // wrong (Claude's scanner quite correctly finds no history in a Codex JSONL).
         val effectiveAgent = resume?.let { resolveResumeAgent(open.agent, open.workdir, it) } ?: open.agent
+        val appRecord = resume?.startsWith(dev.ccpocket.protocol.ANTIGRAVITY_APP_PREFIX) == true
+        if ((appRecord || open.agent == AgentKind.ANTIGRAVITY || effectiveAgent == AgentKind.ANTIGRAVITY) &&
+            (effectiveAgent != AgentKind.ANTIGRAVITY || !peerSupportsAntigravity || open.agent != effectiveAgent)
+        ) {
+            sink.emit(PocketError("unsupported", "Antigravity requires an updated client and daemon"))
+            return ""
+        }
         if (effectiveAgent != open.agent) {
             log.info("open ${resume?.take(8)}…: corrected stale agent ${open.agent} → $effectiveAgent from transcript")
         }
@@ -470,9 +480,9 @@ class SessionRegistry(
             val policyUnreadable = lookup is dev.ccpocket.daemon.disk.ObservationLookup.Unavailable && !isLiveSession(resume)
             if (policyUnreadable) log.warn("open ${resume.take(8)}… → observation policy unreadable (${(lookup as dev.ccpocket.daemon.disk.ObservationLookup.Unavailable).reason}): read-only until the store file is repaired or removed")
             val binding = (lookup as? dev.ccpocket.daemon.disk.ObservationLookup.Bound)?.binding
-            val readOnly = open.observeOnly || binding?.readOnly == true || policyUnreadable
+            val readOnly = appRecord || open.observeOnly || binding?.readOnly == true || policyUnreadable
             if (readOnly) {
-                if (open.takeOver && (binding?.readOnly == true || policyUnreadable)) {
+                if (open.takeOver && (appRecord || binding?.readOnly == true || policyUnreadable)) {
                     log.info("open ${resume.take(8)}… → refused: take-over of a read-only bound session")
                     sink.emit(PocketError(dev.ccpocket.protocol.ObservationErrors.READ_ONLY, controlRefusal(effectiveAgent, open.workdir, resume) ?: "read-only"))
                     return ""
@@ -503,7 +513,7 @@ class SessionRegistry(
                     convoId, open.workdir, resume, file, sink, scope,
                     agent = effectiveAgent, sinceSeq = open.lastEventSeq,
                     // the caller's own policy (observeOnly / unreadable store) is fixed; the binding is re-read
-                    readOnly = open.observeOnly || policyUnreadable, binding = binding, observationCapable = peerSupportsObservation,
+                    readOnly = appRecord || open.observeOnly || policyUnreadable, binding = binding, observationCapable = peerSupportsObservation,
                     policy = observationPolicy?.let { p -> { p(effectiveAgent, open.workdir, resume) } },
                 )
                 mutex.withLock { observes[convoId] = obs }
@@ -532,7 +542,8 @@ class SessionRegistry(
                 if ((attach.kind == AgentKind.OPENCODE && !peerSupportsOpencode) ||
                     (attach.kind == AgentKind.KIMI && !peerSupportsKimi) ||
                     (attach.kind == AgentKind.ZCODE && !peerSupportsZcode) ||
-                    (attach.kind == AgentKind.DSH && !peerSupportsDsh)
+                    (attach.kind == AgentKind.DSH && !peerSupportsDsh) ||
+                    (attach.kind == AgentKind.ANTIGRAVITY && !peerSupportsAntigravity)
                 ) {
                     log.info("open ${resume.take(8)}… → refused: ${attach.kind} session, peer never declared support")
                     sink.emit(PocketError("agent_unavailable", "update the app to open ${attach.kind} sessions"))
@@ -594,7 +605,7 @@ class SessionRegistry(
                     // (holds no claim here: this branch only runs after a Live step)
                     is OpenStep.Live -> return openClaimed(
                         openClaim, open, sink, origin, pathScope, peerSupportsOpencode, peerSupportsKimi, peerSupportsZcode,
-                        peerSupportsDsh, bridgeAllowedCommands, bridgeContextPreamble, ownerBypass,
+                        peerSupportsDsh, peerSupportsAntigravity, bridgeAllowedCommands, bridgeContextPreamble, ownerBypass,
                         headless, announcedWorkdir, askOriginLabel, peerSupportsObservation,
                     )
                     is OpenStep.Claimed -> openClaim.done = step.done
@@ -606,10 +617,14 @@ class SessionRegistry(
             // declaration, not by a kind list here. externallyActive still requires a LIVE external
             // process, not just a fresh mtime — a terminal claude the user quit seconds ago falls through
             // to an ordinary in-place resume, not read-only observe.
-            if (!open.takeOver) {
+            if (!open.takeOver || effectiveAgent == AgentKind.ANTIGRAVITY) {
                 val file = transcriptResolver(effectiveAgent, open.workdir, resume)
                 val recent = file != null && externallyActive(resume, open.workdir, file, effectiveAgent)
                 if (recent) {
+                    if (open.takeOver && effectiveAgent == AgentKind.ANTIGRAVITY) {
+                        sink.emit(PocketError("agent_busy", "Close the running Antigravity CLI in this project before continuing."))
+                        return ""
+                    }
                     // a bridge gets a clean refusal instead of a read-only ObserveSession: observes have
                     // no prompt path, and a headless adapter can't render "someone else is driving this"
                     if (origin != null) {
@@ -635,6 +650,7 @@ class SessionRegistry(
                     val obs = ObserveSession(
                         convoId, open.workdir, resume, file!!, sink, scope,
                         agent = effectiveAgent, sinceSeq = open.lastEventSeq,
+                        readOnly = effectiveAgent == AgentKind.ANTIGRAVITY,
                         observationCapable = peerSupportsObservation,
                         policy = observationPolicy?.let { p -> { p(effectiveAgent, open.workdir, resume) } },
                     )

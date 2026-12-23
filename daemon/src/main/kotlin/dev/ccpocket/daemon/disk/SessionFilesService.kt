@@ -536,7 +536,7 @@ object SessionFilesService {
             AgentKind.CLAUDE -> claudeScan(file, ::touch, ::record)
             AgentKind.CODEX -> codexScan(file, ::touch, ::record)
             AgentKind.OPENCODE -> { /* OpenCode uses SQLite, not file scanning */ }
-            AgentKind.KIMI -> { /* KIMI Changes preview is P1 no-op (like OPENCODE); ACP transcript scan is P2 */ }
+            AgentKind.ANTIGRAVITY, AgentKind.KIMI -> { /* No verified file-change feed for these ACP agents. */ }
             AgentKind.ZCODE -> { /* verified DB evidence uses BackendSessionFiles */ }
             AgentKind.DSH -> { /* verified compressed evidence uses BackendSessionFiles */ }
         }
@@ -636,7 +636,7 @@ object SessionFilesService {
                 AgentKind.CLAUDE -> ProjectPaths.dirForUnder(roots.claudeProjects(), workdir).resolve("$sessionId.jsonl")
                 AgentKind.CODEX -> CodexPaths.findSession(sessionId, roots.codexSessions())
                 AgentKind.OPENCODE -> null // OpenCode sessions are in SQLite, not individual files
-                AgentKind.KIMI -> null // KIMI file-preview is P1 no-op (transcript format unverified pre-auth)
+                AgentKind.ANTIGRAVITY, AgentKind.KIMI -> null // No transcript-backed file preview.
                 AgentKind.ZCODE, AgentKind.DSH -> null // resolved as verified evidence, never synthetic paths
             }?.takeIf { it.exists() }
         }.getOrNull() ?: return null

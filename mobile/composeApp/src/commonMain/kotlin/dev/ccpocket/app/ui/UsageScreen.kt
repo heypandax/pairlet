@@ -163,7 +163,7 @@ fun UsageScreen(repo: PocketRepository, onBack: () -> Unit, embedded: Boolean = 
             // agent-vocabulary advertisement: that one shipped a release earlier, so a v1.7.7 daemon would
             // pass an `isNotEmpty` gate while silently ignoring FetchUsage.agent — and a filter that
             // answers with the whole machine under one agent's label is worse than no filter. Chips follow
-            // the same availability projection as the session pickers, each in its own agent color.
+            // the same availability projection and display order as the session pickers, each in its own agent color.
             val agents = repo.availableAgents
             if (filterable && agents.size > 1) {
                 Row(
@@ -620,6 +620,7 @@ private fun ModelRow(m: UsageModel, max: Long) {
         // DSH (issue #255) reports no usage in v1, so this arm is defensive: if a row ever does arrive it
         // wears the agent's own hue rather than silently borrowing Claude's accent.
         AgentKind.DSH -> Tok.dsh
+        AgentKind.ANTIGRAVITY -> agentColor(m.agent)
         AgentKind.CLAUDE, AgentKind.KIMI -> Tok.accent
     }
     Column(Modifier.padding(vertical = 9.dp)) {

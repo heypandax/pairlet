@@ -91,6 +91,7 @@ import dev.ccpocket.app.voice.NativeDictation
 import dev.ccpocket.app.ui.session.Hairline
 import dev.ccpocket.protocol.DEFAULT_CONTEXT_WINDOW
 import dev.ccpocket.protocol.LARGE_CONTEXT_WINDOW
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.CLAUDE_PERMISSION_MODE_AUTO
 import dev.ccpocket.protocol.PermissionMode
@@ -115,7 +116,7 @@ internal fun settingsDefaultModelOptions(
         // DSH (issue #255) rides the daemon-reported list like the rest. v1 fetches no catalog for it —
         // model switching is out of scope and FetchModels answers an explicit empty list — so this
         // resolves to just the current selection, which is the honest "nothing to pick from" state.
-        AgentKind.OPENCODE, AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH -> discovered.orEmpty()
+        AgentKind.OPENCODE, AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH, AgentKind.ANTIGRAVITY -> discovered.orEmpty()
     }
     return (listOf<String?>(null) + listOfNotNull(selected) + available.filter { it.isNotBlank() }).distinct()
 }
@@ -542,7 +543,7 @@ private fun AgentDefaultsPage(repo: PocketRepository) {
 private fun AgentFilterPicker(repo: PocketRepository) {
     val selected = repo.agentFilter.value
     val all = agentFilterIsAll(selected)
-    val options = AgentKind.entries.filter {
+    val options = AGENT_DISPLAY_ORDER.filter {
         it == AgentKind.CLAUDE || it == AgentKind.CODEX || it == AgentKind.OPENCODE || repo.supportsAgent(it)
     }
     FlowRow(

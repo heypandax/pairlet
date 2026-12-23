@@ -100,6 +100,7 @@ import dev.ccpocket.app.theme.Metric
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
 import dev.ccpocket.app.theme.TypeRole
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.DirectoryEntry
 import org.jetbrains.compose.resources.stringResource
@@ -539,7 +540,7 @@ private fun AgentPanel(
             Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(horizontal = Metric.gapL, vertical = Metric.gapS),
         ) {
-            items(AgentKind.entries, key = { it.name }) { a ->
+            items(AGENT_DISPLAY_ORDER, key = { it.name }) { a ->
                 val usable = a in available
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp)

@@ -244,6 +244,7 @@ internal class RunCmd(
                 AgentKind.OPENCODE to AgentBackendFactory { dev.ccpocket.daemon.opencode.OpenCodeBackend(opencodeBin) }, // resolves the binary lazily on first launch
                 AgentKind.KIMI to AgentBackendFactory { dev.ccpocket.daemon.kimi.KimiBackend(kimiBin) }, // resolves the binary lazily on first launch
                 AgentKind.ZCODE to AgentBackendFactory { dev.ccpocket.daemon.zcode.ZCodeBackend(zcodeBin) },
+                AgentKind.ANTIGRAVITY to AgentBackendFactory { dev.ccpocket.daemon.antigravity.AntigravityBackend() },
                 AgentKind.DSH to AgentBackendFactory { dev.ccpocket.daemon.dsh.DshBackend(dshBinEffective) }, // resolves the binary lazily on first launch
             ),
             prefs = prefs,

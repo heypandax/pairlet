@@ -11,7 +11,7 @@ import kotlin.test.assertEquals
 /**
  * The `when`s that used to end in a permissive `else` (agent availability, the agent glyph, the fallback
  * mode rung) are exhaustive now, so a new [AgentKind] fails the build until it is placed. These pin the
- * six backends' results to exactly what the `else` versions produced, for an older daemon that advertises
+ * existing backends' results to exactly what the `else` versions produced, for an older daemon that advertises
  * nothing and for today's daemon that advertises every wire it routes.
  */
 class AgentDefaultBranchesTest {
@@ -22,7 +22,7 @@ class AgentDefaultBranchesTest {
         val currentDaemon = DAEMON_SUPPORTED_AGENT_WIRES.toSet()
         val expectedOld = mapOf(
             AgentKind.CLAUDE to true, AgentKind.CODEX to true, AgentKind.OPENCODE to true,
-            AgentKind.KIMI to true, AgentKind.ZCODE to false, AgentKind.DSH to false,
+            AgentKind.KIMI to true, AgentKind.ZCODE to false, AgentKind.DSH to false, AgentKind.ANTIGRAVITY to false,
         )
         assertEquals(AgentKind.entries.toSet(), expectedOld.keys, "the table must name every backend")
         for (agent in AgentKind.entries) {

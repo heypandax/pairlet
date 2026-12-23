@@ -33,8 +33,9 @@ class UsageServiceTest {
         zcodeTurns: (Long) -> List<dev.ccpocket.daemon.zcode.ZCodeTranscriptScanner.UsageTurn> = { emptyList() },
         kimiRecords: (Long) -> List<dev.ccpocket.daemon.kimi.KimiUsageScanner.UsageRecord> = { emptyList() },
         dshRecords: (Long) -> List<dev.ccpocket.daemon.dsh.DshUsageScanner.UsageRecord> = { emptyList() },
+        antigravityRecords: (Long) -> List<dev.ccpocket.daemon.antigravity.AntigravityUsageScanner.UsageRecord> = { emptyList() },
         agent: AgentKind? = null,
-    ) = UsageService.aggregate(days, projectsRoot, codexFiles, openCodeTurns, zcodeTurns, kimiRecords, dshRecords, agent)
+    ) = UsageService.aggregate(days, projectsRoot, codexFiles, openCodeTurns, zcodeTurns, kimiRecords, dshRecords, antigravityRecords, agent)
 
     private fun withProjects(block: (Path) -> Unit) {
         val root = Files.createTempDirectory("ccp-usage-projects")
@@ -500,18 +501,34 @@ class UsageServiceTest {
                 """{"type":"assistant","timestamp":"${today.atTime(7, 0).atZone(zone).toInstant()}","requestId":"r1","message":{"id":"m1","model":"claude-opus-4-8","usage":{"input_tokens":500,"output_tokens":0}}}""" + "\n",
             )
             var openCodeScanned = false
+            fun agyRecord(id: String, hour: Int, model: String, input: Long = 0, output: Long = 0, cacheRead: Long = 0) =
+                dev.ccpocket.daemon.antigravity.AntigravityUsageScanner.UsageRecord(
+                    id = id,
+                    whenEpochMs = today.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli(),
+                    model = model,
+                    input = input,
+                    output = output,
+                    cacheCreation = 0,
+                    cacheRead = cacheRead,
+                )
             fun aggregate(agent: AgentKind?) = hermetic(
                 1, projectsRoot = root, codexFiles = emptyList(),
                 openCodeTurns = { openCodeScanned = true; emptyList() },
                 zcodeTurns = { listOf(zTurn("u1", 6, "anthropic/glm-5", input = 100, output = 0)) },
                 kimiRecords = { listOf(kRecord("k1", 8, "kimi-code/k3", input = 0, output = 76)) },
                 dshRecords = { listOf(dRecord("d1", 10, "deepseek-v4-flash", input = 200, output = 0)) },
+                antigravityRecords = {
+                    listOf(
+                        agyRecord("ag1", 11, "gemini-4-neon-high", input = 100, output = 50, cacheRead = 300),
+                        agyRecord("ag1", 11, "gemini-4-neon-high", input = 100, output = 50, cacheRead = 300), // dup collapsed
+                    )
+                },
                 agent = agent,
             )
 
             val all = aggregate(null)
-            assertEquals(876L, all.tokensToday, "unfiltered stays the sum of every backend")
-            assertEquals(4, all.models.size)
+            assertEquals(1326L, all.tokensToday, "unfiltered stays the sum of every backend")
+            assertEquals(5, all.models.size)
             assertTrue(openCodeScanned, "the unfiltered pass reads every backend")
 
             openCodeScanned = false
@@ -529,6 +546,13 @@ class UsageServiceTest {
             assertEquals(1L, dshOnly.requestsToday)
             assertEquals(AgentKind.DSH, dshOnly.models.single().agent)
             assertEquals(200L, dshOnly.days.last().tokens, "the trend follows the dsh filter too")
+            val agyOnly = aggregate(AgentKind.ANTIGRAVITY)
+            assertEquals(450L, agyOnly.tokensToday)
+            assertEquals(1L, agyOnly.requestsToday, "duplicate antigravity records dedup by id")
+            assertEquals(75, agyOnly.cacheHitPct, "300 / (100 + 300) = 75%")
+            assertEquals(AgentKind.ANTIGRAVITY, agyOnly.models.single().agent)
+            assertEquals("gemini-4-neon-high", agyOnly.models.single().model)
+            assertNull(agyOnly.costUsdToday, "antigravity stamps no cost")
             assertEquals(0L, aggregate(AgentKind.CODEX).tokensToday, "a backend with no records reads as empty, not as everything")
         }
     }

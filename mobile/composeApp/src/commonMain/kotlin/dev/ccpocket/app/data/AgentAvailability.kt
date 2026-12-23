@@ -1,6 +1,8 @@
 package dev.ccpocket.app.data
 
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AGENT_WIRE_DSH
+import dev.ccpocket.protocol.AGENT_WIRE_ANTIGRAVITY
 import dev.ccpocket.protocol.AGENT_WIRE_ZCODE
 import dev.ccpocket.protocol.AgentKind
 
@@ -24,10 +26,11 @@ internal fun agentAvailableFromDaemon(agent: AgentKind, supportedAgents: Collect
         // added after it: deny by omission
         AgentKind.ZCODE -> AGENT_WIRE_ZCODE in supportedAgents
         AgentKind.DSH -> AGENT_WIRE_DSH in supportedAgents
+        AgentKind.ANTIGRAVITY -> AGENT_WIRE_ANTIGRAVITY in supportedAgents
     }
 
 /** Pure projection shared by the mobile and desktop pickers. */
 internal fun availableAgentsFromDaemon(
     supportedAgents: Collection<String>,
-    candidates: List<AgentKind> = AgentKind.entries,
+    candidates: List<AgentKind> = AGENT_DISPLAY_ORDER,
 ): List<AgentKind> = candidates.filter { agentAvailableFromDaemon(it, supportedAgents) }

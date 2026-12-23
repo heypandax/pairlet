@@ -111,6 +111,7 @@ import dev.ccpocket.app.ui.folderName
 import dev.ccpocket.app.ui.modelChipLabel
 import dev.ccpocket.app.ui.session.Hairline
 import dev.ccpocket.app.ui.session.PathWithCopy
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.AgentModePreset
 import dev.ccpocket.protocol.AgentPresetInfo
@@ -152,7 +153,7 @@ fun ConfigureSessionSheet(
     agent: AgentKind = AgentKind.CLAUDE,
     computer: String? = null,
     autoAvailable: Boolean = false,
-    availableAgents: List<AgentKind> = AgentKind.entries,
+    availableAgents: List<AgentKind> = AGENT_DISPLAY_ORDER,
     modelsFor: (AgentKind) -> List<ModelChoice> = { emptyList() },
     defaultModelFor: (AgentKind) -> String? = { null },
     /** Why [modelsFor]'s rows are only a built-in fallback, per agent (Codex today — see
@@ -688,6 +689,6 @@ private fun modeFootnote(agent: AgentKind): String? = when (agent) {
     AgentKind.CODEX -> stringResource(Res.string.cfg_codex_note)
     AgentKind.KIMI -> stringResource(Res.string.cfg_kimi_note)
     AgentKind.ZCODE -> null
-    AgentKind.DSH -> null // issue #255: the three rows already say everything v1 can promise about dsh
+    AgentKind.DSH, AgentKind.ANTIGRAVITY -> null
     AgentKind.OPENCODE -> null
 }

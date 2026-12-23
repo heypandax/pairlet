@@ -248,7 +248,9 @@ import dev.ccpocket.app.theme.tightCenter
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import dev.ccpocket.app.voice.openAppSettings
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
+import dev.ccpocket.protocol.displayOrder
 import dev.ccpocket.protocol.SessionGroup
 import dev.ccpocket.protocol.SessionSummary
 import dev.ccpocket.protocol.CommandSource
@@ -264,14 +266,14 @@ import dev.ccpocket.protocol.SlashCommand
 import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.compose.resources.stringResource
 
-@Composable
-fun App(scope: CoroutineScope) {
 /** A back gesture can beat the debounced save. Use the same session key as the editor on reopen. */
 internal fun PocketRepository.backFromChat(text: String? = composerProbe?.invoke()?.text) {
     if (text != null) saveDraft(composerKey(), text)
     backToBrowse()
 }
 
+@Composable
+fun App(scope: CoroutineScope) {
     val brandTransition = remember {
         dev.ccpocket.app.brand.BrandTransition(
             dev.ccpocket.app.secure.SecureStore::getString, dev.ccpocket.app.secure.SecureStore::putString,
@@ -334,7 +336,7 @@ internal fun PocketRepository.backFromChat(text: String? = composerProbe?.invoke
             delay(12_000)
         }
     }
-    // Android system back walks the in-app stack (chat → sessions → directories) instead of leaving
+    // Android system back and iOS edge swipe walk the in-app stack (chat → sessions → directories) instead of leaving
     // the app; at the root it stays disabled so the system default (exit) applies. An open sheet
     // registers its own handler later in composition, which wins while it is showing (LIFO).
     //
@@ -1249,7 +1251,7 @@ private fun EmptyDirectories(onRefresh: () -> Unit, onOpenFolder: () -> Unit) {
  */
 @Composable
 private fun NoAgentMatches(filter: Set<AgentKind>, onClear: () -> Unit, onOpenFolder: () -> Unit) {
-    val shown = remember(filter) { AgentKind.entries.filter { it in filter } }
+    val shown = remember(filter) { AGENT_DISPLAY_ORDER.filter { it in filter } }
     val names = remember(shown) { shown.joinToString(" · ") { agentName(it) } }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -1946,7 +1948,7 @@ internal fun projectActionAgents(e: DirectoryEntry): List<AgentKind> {
     val active = e.activeSessions.map { it.agent }.distinct()
     return (if (active.isNotEmpty()) active else e.sessionAgents)
         .distinct()
-        .sortedBy { it.ordinal }
+        .sortedBy { it.displayOrder() }
 }
 
 @Composable
@@ -2236,7 +2238,7 @@ private fun WorktreeOfCaption(mainWorktreePath: String) {
 /** Removable filter chip pinned atop the Sessions list whenever the agent filter hides something (#31/#248). */
 @Composable
 private fun AgentFilterChip(filter: Set<AgentKind>, onClear: () -> Unit) {
-    val shown = remember(filter) { AgentKind.entries.filter { it in filter } }
+    val shown = remember(filter) { AGENT_DISPLAY_ORDER.filter { it in filter } }
     // one agent keeps its own identity color; a multi-agent selection has no single owner, so it reads in
     // the neutral secondary ink rather than borrowing (and mislabeling) one member's color
     val color = shown.singleOrNull()?.let(::agentColor) ?: Tok.tx2
@@ -3422,6 +3424,8 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                     dev.ccpocket.app.ui.session.ObservedReadOnlyBar(
                         observation,
                         Modifier.fillMaxWidth().background(Tok.surface).windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp),
+                        antigravityApp = repo.sessionAgent.value == AgentKind.ANTIGRAVITY &&
+                            repo.sessionKey.value?.startsWith(dev.ccpocket.protocol.ANTIGRAVITY_APP_PREFIX) == true,
                     )
                 } else {
                     Row(Modifier.fillMaxWidth().background(Tok.surface).windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

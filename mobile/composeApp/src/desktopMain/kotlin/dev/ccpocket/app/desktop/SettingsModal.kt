@@ -358,7 +358,7 @@ private fun GeneralPane(model: DesktopModel) {
                 // DSH (issue #255): v1 has no model switching, so nothing is ever discovered here and only
                 // the "CLI default" row above remains. Kept on the shared shape so adding a catalog later
                 // is a daemon-side change, not a UI one.
-                AgentKind.DSH -> (listOfNotNull(defaultModel) + discovered).distinct().map { it to it }
+                AgentKind.DSH, AgentKind.ANTIGRAVITY -> (listOfNotNull(defaultModel) + discovered).distinct().map { it to it }
             }
             options.forEach { (label, id) ->
                 PrefRow(label, id, selected = defaultModel == id) { model.setDefaultModelFor(defaultAgent, id) }

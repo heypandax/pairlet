@@ -1649,7 +1649,11 @@ private fun ObserveBar(model: DesktopModel) {
         // read-only by policy: the same bar the phone shows, no take-over (the daemon refuses it regardless)
         Column(Modifier.fillMaxWidth()) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(Tok.hair))
-            dev.ccpocket.app.ui.session.ObservedReadOnlyBar(observation, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp))
+            dev.ccpocket.app.ui.session.ObservedReadOnlyBar(
+                observation, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                antigravityApp = model.chatAgent == AgentKind.ANTIGRAVITY &&
+                    model.conversationKey?.startsWith(dev.ccpocket.protocol.ANTIGRAVITY_APP_PREFIX) == true,
+            )
         }
         return
     }

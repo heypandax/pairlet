@@ -65,6 +65,8 @@ class AcpClient(
         val handshakeHint: () -> String,
         /** A JSON-RPC error object → the one line a user is shown. */
         val describeError: (JsonObject?) -> String,
+        /** Restrict decisions to one request in the bound session. */
+        val sessionScopedOnceOnly: Boolean = false,
     )
 
     /** How a recorded session is reopened. */
@@ -357,9 +359,14 @@ class AcpClient(
     private suspend fun handleServerRequest(method: String, idEl: JsonElement, params: JsonObject?): List<AgentEvent> =
         when (method) {
             "session/request_permission" -> {
-                val askId = approvals.register(idEl, params)
-                val (name, input) = host.permissionCard(params)
-                listOf(AgentEvent.ControlRequest(askId, name, input))
+                val askId = approvals.register(idEl, params, onceOnly = config.sessionScopedOnceOnly)
+                if (config.sessionScopedOnceOnly && (sessionId == null || params?.str("sessionId") != sessionId)) {
+                    approvals.respond(askId, allow = false, remember = false)
+                    emptyList()
+                } else {
+                    val (name, input) = host.permissionCard(params)
+                    listOf(AgentEvent.ControlRequest(askId, name, input))
+                }
             }
             // We declared no fs/terminal capabilities, so nothing else should arrive. Decline explicitly: an
             // unanswered server request hangs the agent's turn forever.

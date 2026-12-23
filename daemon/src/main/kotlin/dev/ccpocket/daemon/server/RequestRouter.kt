@@ -33,6 +33,7 @@ import dev.ccpocket.protocol.AgentRepairStart
 import dev.ccpocket.protocol.AgentRepairProgress
 import dev.ccpocket.daemon.dsh.DshRepairService
 import dev.ccpocket.protocol.AGENT_WIRE_DSH
+import dev.ccpocket.protocol.AGENT_WIRE_ANTIGRAVITY
 import dev.ccpocket.protocol.AGENT_WIRE_KIMI
 import dev.ccpocket.protocol.AGENT_WIRE_OPENCODE
 import dev.ccpocket.protocol.AGENT_WIRE_ZCODE
@@ -269,6 +270,7 @@ class RequestRouter(
 
         /** issue #255: the client decodes AgentKind.DSH. */
         @Volatile var supportsDsh: Boolean = false
+        @Volatile var supportsAntigravity: Boolean = false
 
         /** §18.2 P2-3: the client decodes the approval-V2 frame types. The INGRESS sinks consult this to
          *  drop [AuthorizedActionRecorded]/[PermissionRiskUpdated] for undeclared peers — old clients
@@ -343,6 +345,7 @@ class RequestRouter(
             AgentKind.KIMI -> supportsKimi
             AgentKind.ZCODE -> supportsZcode
             AgentKind.DSH -> supportsDsh
+            AgentKind.ANTIGRAVITY -> supportsAntigravity
             AgentKind.CLAUDE, AgentKind.CODEX -> true
         }
     }
@@ -554,6 +557,7 @@ class RequestRouter(
                 caps?.supportsKimi = AGENT_WIRE_KIMI in frame.supportsAgents // issue #206: gates KIMI rows
                 caps?.supportsZcode = AGENT_WIRE_ZCODE in frame.supportsAgents // issue #228: gates ZCODE rows
                 caps?.supportsDsh = AGENT_WIRE_DSH in frame.supportsAgents // issue #255: gates DSH rows
+                caps?.supportsAntigravity = AGENT_WIRE_ANTIGRAVITY in frame.supportsAgents
                 caps?.supportsDiagnostics = frame.supportsDiagnostics
                 caps?.supportsApprovalV2 = frame.supportsApprovalV2 // P2-3: gates the V2 approval frames
                 caps?.supportsProjectPins = frame.supportsProjectPins // #362: gates pocket/pins.state
@@ -574,6 +578,7 @@ class RequestRouter(
                     frame.root, registry.busyCwds(), registry.liveByCwd(),
                     includeOpencode = caps?.supportsOpencode == true, includeKimi = caps?.supportsKimi == true,
                     includeZcode = caps?.supportsZcode == true, includeDsh = caps?.supportsDsh == true,
+                    includeAntigravity = caps?.supportsAntigravity == true,
                     includeProgress = progress,
                 ), caps)
                 val updates = if (progress && frame.root == null && frame.follow.isNotEmpty())
@@ -890,7 +895,7 @@ class RequestRouter(
                     origin != null &&
                         (
                             frame.agent == AgentKind.OPENCODE || frame.agent == AgentKind.KIMI ||
-                                frame.agent == AgentKind.ZCODE || frame.agent == AgentKind.DSH
+                                frame.agent == AgentKind.ZCODE || frame.agent == AgentKind.DSH || frame.agent == AgentKind.ANTIGRAVITY
                             ) ->
                         sink.emit(PocketError("share_forbidden", "${frame.agent} sessions are not available over shared/bridge access yet"))
                     else -> {
@@ -908,6 +913,7 @@ class RequestRouter(
                             peerSupportsKimi = caps?.supportsKimi == true,
                             peerSupportsZcode = caps?.supportsZcode == true,
                             peerSupportsDsh = caps?.supportsDsh == true,
+                            peerSupportsAntigravity = caps?.supportsAntigravity == true,
                             bridgeAllowedCommands = bridgeAllowedCommands,
                             bridgeContextPreamble = bridgeContextPreamble, // #242, bridge opens only
 
@@ -1142,6 +1148,7 @@ class RequestRouter(
                     // explicit ModelsList.error — never silence, which would hang the picker.
                     // the picker's workdir picks the live session it describes; a manual refresh re-reads
                     AgentKind.DSH -> dshModels.fetch(frame.workdir, frame.forceRefresh)
+                    AgentKind.ANTIGRAVITY -> dev.ccpocket.daemon.antigravity.AntigravityModels.fetch()
                 })
             }
 

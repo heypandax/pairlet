@@ -70,7 +70,20 @@ fun observedProgressText(progress: ObservedProgress?): String {
  * that input belongs in that app, and what the record proves right now. No control of any kind lives here.
  */
 @Composable
-fun ObservedReadOnlyBar(observation: SessionObservation, modifier: Modifier = Modifier) {
+fun ObservedReadOnlyBar(
+    observation: SessionObservation,
+    modifier: Modifier = Modifier,
+    antigravityApp: Boolean = false,
+) {
+    if (antigravityApp) {
+        Column(modifier) {
+            Text(stringResource(Res.string.agy_desktop_readonly), color = Tok.tx2, fontSize = 13.sp)
+            androidx.compose.material3.TextButton(onClick = { dev.ccpocket.app.openWebUrl("https://antigravity.google.com/") }) {
+                Text(stringResource(Res.string.agy_open_remote), style = tightCenter(14.sp))
+            }
+        }
+        return
+    }
     Column(modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(

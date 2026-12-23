@@ -58,6 +58,7 @@ import dev.ccpocket.app.data.ConnPhase
 import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.app.data.QuotaRefreshTrigger
 import dev.ccpocket.app.epochMillis
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.ClaudeQuota
 import dev.ccpocket.protocol.ClaudeQuotaLimit
@@ -217,9 +218,9 @@ data class QuotaSection(
     val segments: List<ClaudeQuotaLimit>,
 )
 
-/** Claude first, then the rest of the vocabulary in its declared order — a stable reading order that does
+/** Claude, Codex, Antigravity, then the rest in display order — a stable reading order that does
  *  not depend on which backend's reply happened to land first. */
-val QUOTA_AGENT_ORDER: List<AgentKind> = listOf(AgentKind.CLAUDE) + AgentKind.entries.filter { it != AgentKind.CLAUDE }
+val QUOTA_AGENT_ORDER: List<AgentKind> = AGENT_DISPLAY_ORDER
 
 /**
  * The backends with something to show, in [QUOTA_AGENT_ORDER]. Empty for every "nothing to say" state —

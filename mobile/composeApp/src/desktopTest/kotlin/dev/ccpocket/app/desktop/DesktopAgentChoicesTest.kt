@@ -2,6 +2,7 @@ package dev.ccpocket.app.desktop
 
 import dev.ccpocket.app.data.PocketRepository
 import dev.ccpocket.app.data.availableAgentsFromDaemon
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AGENT_WIRE_DSH
 import dev.ccpocket.protocol.AGENT_WIRE_ZCODE
 import dev.ccpocket.protocol.AgentKind
@@ -38,7 +39,8 @@ class DesktopAgentChoicesTest {
             val (repo, model) = model(scope)
             repo.receiveForTest(DaemonInfo(supportedAgents = DAEMON_SUPPORTED_AGENT_WIRES))
 
-            assertEquals(AgentKind.entries, model.availableAgents)
+            assertEquals(AGENT_DISPLAY_ORDER, model.availableAgents)
+            assertEquals(listOf(AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.ANTIGRAVITY), model.availableAgents.take(3))
             assertTrue(AgentKind.KIMI in model.availableAgents, "Kimi must be selectable on desktop")
             // issue #255: DSH was added to the enum with NO desktop file touched — this is the assertion
             // that proves the #252 projection really is the single source of desktop candidates.
@@ -51,7 +53,7 @@ class DesktopAgentChoicesTest {
     @Test
     fun seedAndPreviewModelsAlsoCoverTheWholeEnum() {
         // The interface default backs previews/screenshots; a whitelist there would hide agents too.
-        assertEquals(AgentKind.entries, SeedDesktopModel().availableAgents)
+        assertEquals(AGENT_DISPLAY_ORDER, SeedDesktopModel().availableAgents)
     }
 
     @Test

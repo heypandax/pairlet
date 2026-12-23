@@ -1,7 +1,9 @@
 package dev.ccpocket.app.ui
 
 import dev.ccpocket.app.data.availableAgentsFromDaemon
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AGENT_WIRE_DSH
+import dev.ccpocket.protocol.AGENT_WIRE_ANTIGRAVITY
 import dev.ccpocket.protocol.AGENT_WIRE_ZCODE
 import dev.ccpocket.protocol.AgentKind
 import kotlin.test.Test
@@ -15,6 +17,7 @@ class AgentAvailabilityUiTest {
     fun oldDaemonHidesPostBaselineAgentsFromAgentPickers() {
         val choices = availableAgentsFromDaemon(emptySet())
 
+        assertFalse(AgentKind.ANTIGRAVITY in choices)
         assertFalse(AgentKind.ZCODE in choices)
         assertFalse(AgentKind.DSH in choices, "dsh is post-baseline too — deny by omission (issue #255)")
         assertTrue(AgentKind.CLAUDE in choices)
@@ -25,10 +28,9 @@ class AgentAvailabilityUiTest {
 
     @Test
     fun advertisingEveryGatedWireRestoresTheFullPicker() {
-        assertEquals(
-            AgentKind.entries,
-            availableAgentsFromDaemon(setOf(AGENT_WIRE_ZCODE, AGENT_WIRE_DSH)),
-        )
+        val full = availableAgentsFromDaemon(setOf(AGENT_WIRE_ZCODE, AGENT_WIRE_DSH, AGENT_WIRE_ANTIGRAVITY))
+        assertEquals(AGENT_DISPLAY_ORDER, full)
+        assertEquals(listOf(AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.ANTIGRAVITY), full.take(3))
     }
 
     @Test

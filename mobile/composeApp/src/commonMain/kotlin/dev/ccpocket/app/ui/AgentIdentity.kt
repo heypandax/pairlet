@@ -51,6 +51,7 @@ fun agentColor(agent: AgentKind): Color = when (agent) {
     AgentKind.KIMI -> Tok.kimi
     AgentKind.ZCODE -> Tok.zcode
     AgentKind.DSH -> Tok.dsh
+    AgentKind.ANTIGRAVITY -> Color(0xFF5783E5)
     AgentKind.CLAUDE -> Tok.accent
 }
 fun agentName(agent: AgentKind): String = when (agent) {
@@ -62,6 +63,7 @@ fun agentName(agent: AgentKind): String = when (agent) {
     // autosize floor (9sp, #178) was already reached by "OpenCode" at 8 chars — a 16-char name bottoms
     // out and then CLIPS mid-word.
     AgentKind.DSH -> "DeepSeek"
+    AgentKind.ANTIGRAVITY -> "Antigravity"
     AgentKind.CLAUDE -> "Claude"
 }
 /** A 2-letter code for the compact list-row badge (#211) — keeps the agent legible where the full
@@ -72,6 +74,7 @@ fun agentAbbrev(agent: AgentKind): String = when (agent) {
     AgentKind.KIMI -> "CC"
     AgentKind.ZCODE -> "ZC"
     AgentKind.DSH -> "DS"
+    AgentKind.ANTIGRAVITY -> "AG"
     AgentKind.CLAUDE -> "CC"
 }
 
@@ -125,6 +128,12 @@ fun AgentGlyph(agent: AgentKind, color: Color = agentColor(agent), size: Int = 1
                 drawLine(color, p(4f, 5f), p(16f, 5f), strokeWidth = w, cap = StrokeCap.Round)
                 drawLine(color, p(16f, 5f), p(4f, 15f), strokeWidth = w, cap = StrokeCap.Round)
                 drawLine(color, p(4f, 15f), p(16f, 15f), strokeWidth = w, cap = StrokeCap.Round)
+            }
+            AgentKind.ANTIGRAVITY -> {
+                val w = 1.7f * s
+                drawLine(color, p(3f, 16f), p(10f, 3f), w, StrokeCap.Round)
+                drawLine(color, p(10f, 3f), p(17f, 16f), w, StrokeCap.Round)
+                drawCircle(color, 1.8f * s, p(10f, 13f))
             }
             AgentKind.DSH -> {
                 val w = 1.6f * s

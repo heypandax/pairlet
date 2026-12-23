@@ -2382,4 +2382,6 @@
     <string name="quota_reset_expires">有效期至：%1$s</string>
     <string name="quota_reset_retry">重试确认兑换结果</string>
     <string name="updates_daemon_controls_paused">电脑守护端正在更新，新消息和新会话已暂停。你仍可查看历史、处理已有任务的审批或问题，以及停止运行中的任务。</string>
+    <string name="agy_desktop_readonly">桌面会话只读。要继续对话或审批，请先在 Antigravity 桌面设置中开启远程控制，再到 Google 页面选择这台电脑。</string>
+    <string name="agy_open_remote">打开 Google 远程控制 ↗</string>
 </resources>

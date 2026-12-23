@@ -2104,7 +2104,7 @@ class Conversation(
             // bypassPermissions still auto-allows ordinary dsh tools exactly as it does for every other
             // backend (and dsh is itself launched danger-full-access in that mode), which is the user's
             // own explicit choice rather than an authority this bridge minted.
-            forceNeverRemember = origin != null || backend.kind == AgentKind.DSH,
+            forceNeverRemember = origin != null || backend.kind == AgentKind.DSH || backend.kind == AgentKind.ANTIGRAVITY,
             // bridge defense-in-depth (issue #91): Bash gated by BridgeCommandPolicy + structured file tools
             // confined to the bound workdir (a bridge Read must not escape to ~/.ssh). Bridge only.
             bridgeSession = origin != null && pathScope == null,

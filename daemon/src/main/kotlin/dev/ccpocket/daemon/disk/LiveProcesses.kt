@@ -153,6 +153,11 @@ object LiveProcesses {
      *  (SessionRegistry keeps the mtime verdict: a spurious fork beats a two-writer clobber). */
     enum class ExternalClaude { PRESENT, ABSENT, UNKNOWN }
 
+    fun externalAntigravityAt(workdir: String, transcript: Path): ExternalClaude =
+        externalAgentAt(workdir, transcript, matchesCommand = {
+            it.substringAfterLast('/').substringAfterLast('\\').lowercase() in setOf("agy", "agy.exe")
+        })
+
     /**
      * Is a `claude` CLI OUTSIDE this daemon's own process tree attached to this session — i.e. running
      * with [workdir] as its cwd, or holding [transcript] open? cwd is the PRIMARY signal: claude appends

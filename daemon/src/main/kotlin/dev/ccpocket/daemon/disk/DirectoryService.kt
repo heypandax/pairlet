@@ -2,6 +2,7 @@ package dev.ccpocket.daemon.disk
 
 import dev.ccpocket.protocol.ActiveSession
 import dev.ccpocket.protocol.AgentKind
+import dev.ccpocket.protocol.displayOrder
 import dev.ccpocket.protocol.DirectoryEntry
 import dev.ccpocket.protocol.PATH_FILTER_SMART
 import dev.ccpocket.protocol.PathEntry
@@ -32,6 +33,7 @@ class DirectoryService(
     // issue #290 test seam: tests create their fixture workdirs UNDER the real system temp, so they pin
     // this to emptyList() to opt out of the noise filter; production uses the machine's temp roots.
     private val tempNoiseRoots: List<String>? = null,
+    private val antigravityCwds: () -> Map<String, Long> = { dev.ccpocket.daemon.antigravity.AntigravityStore().cwds() },
     private val claudeStarted: (Long) -> java.time.Instant? = ClaudeSessionProcesses::claudeStart,
 ) {
     private val recents = LinkedHashSet<String>()
@@ -85,6 +87,7 @@ class DirectoryService(
         includeZcode: Boolean = true,
         includeDsh: Boolean = true,
         includeProgress: Boolean = false,
+        includeAntigravity: Boolean = false,
     ): List<DirectoryEntry> {
         // canonical-keyed so ANY spelling mismatch (tilde, symlink, separators) between OpenSession's
         // workdir and a transcript's recorded cwd still matches
@@ -93,6 +96,7 @@ class DirectoryService(
         val kimi = if (includeKimi) scanSource(dev.ccpocket.observability.AgentBackendLabel.KIMI, kimiCwds) else emptyMap()
         val zcode = if (includeZcode) scanSource(dev.ccpocket.observability.AgentBackendLabel.ZCODE, zcodeCwds) else emptyMap()
         val dsh = if (includeDsh) scanSource(dev.ccpocket.observability.AgentBackendLabel.DSH, dshCwds) else emptyMap()
+        val antigravity = if (includeAntigravity) scanSource(dev.ccpocket.observability.AgentBackendLabel.UNKNOWN, antigravityCwds) else emptyMap()
         val daemonLive = liveByCwd.entries
             .groupBy({ ProjectPaths.canonicalKey(it.key) }, { it.value })
             .mapValues { (_, v) -> v.flatten() }
@@ -180,6 +184,9 @@ class DirectoryService(
         zcode.keys.forEach { cwd ->
             externalAgentsByKey.getOrPut(ProjectPaths.canonicalKey(cwd)) { linkedSetOf() }.add(AgentKind.ZCODE)
         }
+        antigravity.keys.forEach { cwd ->
+            externalAgentsByKey.getOrPut(ProjectPaths.canonicalKey(cwd)) { linkedSetOf() }.add(AgentKind.ANTIGRAVITY)
+        }
         dsh.keys.forEach { cwd ->
             externalAgentsByKey.getOrPut(ProjectPaths.canonicalKey(cwd)) { linkedSetOf() }.add(AgentKind.DSH)
         }
@@ -190,6 +197,7 @@ class DirectoryService(
         kimi.forEach { (cwd, mtime) -> allExternal.merge(cwd, mtime, ::maxOf) }
         zcode.forEach { (cwd, mtime) -> allExternal.merge(cwd, mtime, ::maxOf) }
         dsh.forEach { (cwd, mtime) -> allExternal.merge(cwd, mtime, ::maxOf) }
+        antigravity.forEach { (cwd, mtime) -> allExternal.merge(cwd, mtime, ::maxOf) }
         // issue #281: a linked worktree row gets its "part of <repo>" caption. Read off the `.git` file,
         // no git process — see WorktreeMarks. Display only: grouping and transcript attribution are
         // untouched, because different checkouts are genuinely different cwds.
@@ -218,7 +226,7 @@ class DirectoryService(
                     activeSessionTitle = live.firstOrNull()?.title,
                     activeSessions = live,
                     sessionAgents = (externalAgentsByKey[key].orEmpty() + live.map { it.agent })
-                        .distinct().sortedBy { it.ordinal },
+                        .distinct().sortedBy { it.displayOrder() },
                 )
             }
         // a dir with both histories sorts by whichever agent wrote last
@@ -228,7 +236,7 @@ class DirectoryService(
             e.copy(
                 lastModified = maxOf(e.lastModified, extM),
                 sessionAgents = (e.sessionAgents + externalAgentsByKey[key].orEmpty() + e.activeSessions.map { it.agent })
-                    .distinct().sortedBy { it.ordinal },
+                    .distinct().sortedBy { it.displayOrder() },
             )
         }
         return dev.ccpocket.daemon.git.WorktreeMarks.stamp(
@@ -316,7 +324,7 @@ class DirectoryService(
                     gitBranch = first?.gitBranch,
                     activeSessions = active,
                     sessionAgents = (listOf(AgentKind.CLAUDE) + active.map { it.agent })
-                        .distinct().sortedBy { it.ordinal },
+                        .distinct().sortedBy { it.displayOrder() },
                 )
             }
             .sortedByDescending { it.lastModified }

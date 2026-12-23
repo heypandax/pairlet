@@ -348,11 +348,11 @@ class EntryUiTest {
 
     @Test
     fun everyAgentHasExactlyOneModeChoiceSet() {
-        // the six supported agents, and nothing invented alongside them
+        // the seven supported agents, and nothing invented alongside them
         assertEquals(
             setOf(
                 AgentKind.CLAUDE, AgentKind.CODEX, AgentKind.OPENCODE,
-                AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH,
+                AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH, AgentKind.ANTIGRAVITY,
             ),
             AgentKind.entries.toSet(),
         )

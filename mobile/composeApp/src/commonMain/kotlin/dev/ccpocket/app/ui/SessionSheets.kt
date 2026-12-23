@@ -138,7 +138,7 @@ internal enum class ModelCatalogNotice { LOADING, EMPTY, ERROR }
  *  picker must say which of the three states it is in rather than render a bare empty column. ZCode
  *  (#228) and dsh (#333) both read their catalogue off the live backend; Claude/Codex have fallbacks and
  *  OpenCode keeps its own older surface below. */
-private val DYNAMIC_MODEL_CATALOG_AGENTS = setOf(AgentKind.ZCODE, AgentKind.DSH)
+private val DYNAMIC_MODEL_CATALOG_AGENTS = setOf(AgentKind.ZCODE, AgentKind.DSH, AgentKind.ANTIGRAVITY)
 
 /**
  * Whether typing an arbitrary model id can actually switch [agent] (issue #54's field, gated by #333).
@@ -147,9 +147,10 @@ private val DYNAMIC_MODEL_CATALOG_AGENTS = setOf(AgentKind.ZCODE, AgentKind.DSH)
  * `{provider, model}` PAIR that the daemon joins out of dsh's own catalogue. An id absent from that
  * catalogue has no provider, so `session.selectModel` is never sent and the session quietly stays on the
  * model it had. A text field that accepts anything and does nothing is worse than no field — the listed
- * rows are the entire vocabulary there.
+ * rows are the entire vocabulary there. Antigravity similarly requires an ACP model option,
+ * not a CLI model-and-effort variant.
  */
-internal fun supportsCustomModelId(agent: AgentKind): Boolean = agent != AgentKind.DSH
+internal fun supportsCustomModelId(agent: AgentKind): Boolean = agent != AgentKind.DSH && agent != AgentKind.ANTIGRAVITY
 
 internal fun modelCatalogNotice(agent: AgentKind, result: ModelsList?, hasSelectableModels: Boolean): ModelCatalogNotice? {
     if (agent !in DYNAMIC_MODEL_CATALOG_AGENTS) return null
@@ -291,7 +292,7 @@ fun modelLabelForAgent(agent: AgentKind?, model: String?): String {
     if (m.isEmpty()) return ""
     return when (agent ?: AgentKind.CLAUDE) {
         AgentKind.CLAUDE -> modelAlias(m)
-        AgentKind.CODEX, AgentKind.OPENCODE, AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH -> m
+        AgentKind.CODEX, AgentKind.OPENCODE, AgentKind.KIMI, AgentKind.ZCODE, AgentKind.DSH, AgentKind.ANTIGRAVITY -> m
     }
 }
 
@@ -968,8 +969,8 @@ internal fun modelChoicesFor(agent: AgentKind, daemonModels: List<String>?): Lis
     // DSH (issue #333, lifting #255's scope-out): daemon-fed ids from dsh's own `llm.models`. Same shape
     // as ZCode/Kimi — no static fallback, because a catalogue invented here would offer models the user's
     // dsh providers cannot route, and the switch would fail after the row was already tapped.
-    AgentKind.DSH -> (daemonModels ?: emptyList())
-        .filter { isModelCompatibleWithAgent(AgentKind.DSH, it) }
+    AgentKind.DSH, AgentKind.ANTIGRAVITY -> (daemonModels ?: emptyList())
+        .filter { isModelCompatibleWithAgent(agent, it) }
         .map { ModelChoice(it, it, it, "", false) }
     // window pill derives from the protocol table, so registering a new alias THERE is the only edit
     AgentKind.CLAUDE -> CLAUDE_MODEL_OPTIONS.map { (name, alias) ->

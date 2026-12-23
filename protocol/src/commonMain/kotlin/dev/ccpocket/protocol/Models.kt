@@ -47,7 +47,25 @@ enum class AgentKind {
     @SerialName("kimi") KIMI,
     @SerialName("zcode") ZCODE,
     @SerialName("dsh") DSH,
+    @SerialName("antigravity") ANTIGRAVITY,
 }
+
+/**
+ * User-facing display order for backends: Claude, Codex, Antigravity, then the rest.
+ * [AgentKind]'s own enum declaration stays strictly append-only so ordinals never shift across builds.
+ */
+val AGENT_DISPLAY_ORDER: List<AgentKind> = listOf(
+    AgentKind.CLAUDE,
+    AgentKind.CODEX,
+    AgentKind.ANTIGRAVITY,
+    AgentKind.OPENCODE,
+    AgentKind.KIMI,
+    AgentKind.ZCODE,
+    AgentKind.DSH,
+)
+
+/** Sort key following [AGENT_DISPLAY_ORDER], with any unlisted future constant placed at the tail. */
+fun AgentKind.displayOrder(): Int = AGENT_DISPLAY_ORDER.indexOf(this).let { if (it >= 0) it else Int.MAX_VALUE }
 
 /** OPENCODE's wire name, shared by [ClientCaps.supportsAgents] declarations on both ends — the
  *  daemon must not emit this enum value to a peer that never declared it (see ClientCaps). */
@@ -66,6 +84,10 @@ const val AGENT_WIRE_ZCODE = "zcode"
  * already-shipped App hard-fails the WHOLE Envelope on an unknown enum value, so the daemon may only
  * emit `agent:"dsh"` to a peer whose [ClientCaps.supportsAgents] listed it. */
 const val AGENT_WIRE_DSH = "dsh"
+const val AGENT_WIRE_ANTIGRAVITY = "antigravity"
+
+/** Local App records must never be resumed through agy acp, even if their UUID also exists in the CLI. */
+const val ANTIGRAVITY_APP_PREFIX = "agy-app-"
 
 /** Agent backends this daemon build knows how to route. Unlike [ClientCaps] (app -> daemon), this
  * list is advertised in [DaemonInfo] so a newer app never sends a post-baseline enum value to an
@@ -78,6 +100,7 @@ val DAEMON_SUPPORTED_AGENT_WIRES = listOf(
     AGENT_WIRE_KIMI,
     AGENT_WIRE_ZCODE,
     AGENT_WIRE_DSH,
+    AGENT_WIRE_ANTIGRAVITY,
 )
 
 /** Last-resort Codex presets when the daemon cannot read Codex's own model cache. The normal picker is
@@ -118,7 +141,7 @@ fun isModelCompatibleWithAgent(agent: AgentKind, model: String?): Boolean {
         // DSH: the daemon advertises "provider/model" ids, but a bare name saved by an older app must still
         // reach it — the daemon migrates it only when exactly one provider offers that name, and refuses to
         // send otherwise. So only the Claude alias family is blocked here, like KIMI.
-        AgentKind.DSH -> m.lowercase() !in CLAUDE_MODEL_ALIAS_IDS
+        AgentKind.DSH, AgentKind.ANTIGRAVITY -> m.lowercase() !in CLAUDE_MODEL_ALIAS_IDS
         AgentKind.CLAUDE -> true // gateway users run arbitrary ids, slashed OpenRouter-style included
     }
 }

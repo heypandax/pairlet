@@ -2394,4 +2394,6 @@
     <string name="quota_reset_expires">Expires: %1$s</string>
     <string name="quota_reset_retry">Check reset result again</string>
     <string name="updates_daemon_controls_paused">The computer daemon is updating. New messages and sessions are paused. You can still read history, answer existing approvals or questions, and stop running tasks.</string>
+    <string name="agy_desktop_readonly">Read-only desktop chat. To reply or review requests, enable Remote Control in Antigravity settings and select this computer on Google’s website.</string>
+    <string name="agy_open_remote">Open Google Remote Control ↗</string>
 </resources>

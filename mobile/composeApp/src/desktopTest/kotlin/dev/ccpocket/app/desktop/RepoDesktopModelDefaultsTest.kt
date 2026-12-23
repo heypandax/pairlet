@@ -24,6 +24,7 @@ class RepoDesktopModelDefaultsTest {
         PocketRepository.K_DEFAULT_KIMI_EFFORT,
         PocketRepository.K_DEFAULT_ZCODE_EFFORT,
         PocketRepository.K_DEFAULT_DSH_EFFORT,
+        PocketRepository.K_DEFAULT_ANTIGRAVITY_EFFORT,
     )
     private var saved: Map<String, String?> = emptyMap()
 
@@ -126,13 +127,14 @@ class RepoDesktopModelDefaultsTest {
     }
 
     @Test
-    fun legacySharedValueSeedsEveryBackendRegardlessOfSelectedAgent() {
+    fun legacySharedValueSeedsEveryLegacyBackendRegardlessOfSelectedAgent() {
         SecureStore.putString(PocketRepository.K_DEFAULT_AGENT, AgentKind.CLAUDE.name)
         SecureStore.putString(PocketRepository.K_DEFAULT_EFFORT, "high")
 
         val repo = PocketRepository(CoroutineScope(Dispatchers.Unconfined))
 
-        AgentKind.entries.forEach { agent -> assertEquals("high", repo.defaultEffortFor(agent), "$agent preserves old behavior") }
+        assertNull(repo.defaultEffortFor(AgentKind.ANTIGRAVITY)) // agy never used the shared effort key
+        (AgentKind.entries - AgentKind.ANTIGRAVITY).forEach { agent -> assertEquals("high", repo.defaultEffortFor(agent), "$agent preserves old behavior") }
         listOf(
             PocketRepository.K_DEFAULT_CODEX_EFFORT,
             PocketRepository.K_DEFAULT_OPENCODE_EFFORT,
@@ -175,6 +177,7 @@ class RepoDesktopModelDefaultsTest {
         repo.setDefaultEffortFor(AgentKind.OPENCODE, "medium")
         repo.setDefaultEffortFor(AgentKind.KIMI, "low")
         repo.setDefaultEffortFor(AgentKind.ZCODE, "max")
+        repo.setDefaultEffortFor(AgentKind.ANTIGRAVITY, "xhigh")
 
         assertEquals("high", repo.defaultEffortFor(AgentKind.CLAUDE))
         assertEquals("ultra", repo.defaultEffortFor(AgentKind.CODEX))
@@ -188,6 +191,7 @@ class RepoDesktopModelDefaultsTest {
         assertEquals("medium", reloaded.defaultEffortFor(AgentKind.OPENCODE))
         assertEquals("low", reloaded.defaultEffortFor(AgentKind.KIMI))
         assertEquals("max", reloaded.defaultEffortFor(AgentKind.ZCODE))
+        assertEquals("xhigh", reloaded.defaultEffortFor(AgentKind.ANTIGRAVITY))
 
         repo.setDefaultEffortFor(AgentKind.OPENCODE, null)
         assertNull(repo.defaultEffortFor(AgentKind.OPENCODE))
@@ -198,12 +202,13 @@ class RepoDesktopModelDefaultsTest {
     }
 
     @Test
-    fun selectedOpenCodeAtUpgradeStillMigratesTheSharedEffortToEveryBackend() {
+    fun selectedOpenCodeAtUpgradeStillMigratesTheSharedEffortToEveryLegacyBackend() {
         SecureStore.putString(PocketRepository.K_DEFAULT_AGENT, AgentKind.OPENCODE.name)
         SecureStore.putString(PocketRepository.K_DEFAULT_EFFORT, "xhigh")
 
         val repo = PocketRepository(CoroutineScope(Dispatchers.Unconfined))
-        AgentKind.entries.forEach { agent -> assertEquals("xhigh", repo.defaultEffortFor(agent)) }
+        assertNull(repo.defaultEffortFor(AgentKind.ANTIGRAVITY)) // agy never used the shared effort key
+        (AgentKind.entries - AgentKind.ANTIGRAVITY).forEach { agent -> assertEquals("xhigh", repo.defaultEffortFor(agent)) }
 
         SecureStore.putString(PocketRepository.K_DEFAULT_EFFORT, "low")
         val reloaded = PocketRepository(CoroutineScope(Dispatchers.Unconfined))
@@ -215,12 +220,13 @@ class RepoDesktopModelDefaultsTest {
     }
 
     @Test
-    fun selectedKimiAtUpgradeStillMigratesTheSharedEffortToEveryBackend() {
+    fun selectedKimiAtUpgradeStillMigratesTheSharedEffortToEveryLegacyBackend() {
         SecureStore.putString(PocketRepository.K_DEFAULT_AGENT, AgentKind.KIMI.name)
         SecureStore.putString(PocketRepository.K_DEFAULT_EFFORT, "medium")
 
         val repo = PocketRepository(CoroutineScope(Dispatchers.Unconfined))
-        AgentKind.entries.forEach { agent -> assertEquals("medium", repo.defaultEffortFor(agent)) }
+        assertNull(repo.defaultEffortFor(AgentKind.ANTIGRAVITY)) // agy never used the shared effort key
+        (AgentKind.entries - AgentKind.ANTIGRAVITY).forEach { agent -> assertEquals("medium", repo.defaultEffortFor(agent)) }
 
         SecureStore.putString(PocketRepository.K_DEFAULT_EFFORT, "low")
         val reloaded = PocketRepository(CoroutineScope(Dispatchers.Unconfined))

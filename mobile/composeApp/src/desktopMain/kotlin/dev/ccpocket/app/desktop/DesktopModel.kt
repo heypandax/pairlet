@@ -26,6 +26,7 @@ import dev.ccpocket.app.theme.ThemeMode
 import dev.ccpocket.app.ui.ComposerState
 import dev.ccpocket.app.ui.sameDirPath
 import dev.ccpocket.app.ui.tilde
+import dev.ccpocket.protocol.AGENT_DISPLAY_ORDER
 import dev.ccpocket.protocol.AgentKind
 import dev.ccpocket.protocol.PermissionAsk
 import dev.ccpocket.protocol.PermissionMode
@@ -1130,8 +1131,8 @@ interface DesktopModel {
      *  false so screenshots and demos never show a developer-machine affordance. */
     val diaCdpAvailable: Boolean get() = dev.ccpocket.app.diaCdpSupported()
     /** Agent choices accepted by the active daemon. Seed/preview models emulate a current daemon, so they
-     *  offer the full enum — the live adapter narrows it through the same projection mobile uses. */
-    val availableAgents: List<AgentKind> get() = AgentKind.entries
+     *  offer every backend in display order — the live adapter narrows it through the same projection mobile uses. */
+    val availableAgents: List<AgentKind> get() = AGENT_DISPLAY_ORDER
     var defaultAgent: AgentKind
     var defaultMode: PermissionMode
     val defaultPermissionMode: String? get() = null
