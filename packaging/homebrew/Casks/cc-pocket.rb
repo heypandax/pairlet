@@ -10,9 +10,9 @@ cask "cc-pocket" do
   # bit-reproducible, so even the arm64 sha changes on a rebuild).
   arch arm: "arm64", intel: "x86_64"
 
-  version "2.7.0"
-  sha256 arm:   "e487bf9c4a2c232fed9f0938c9631a90613ca0ed0352e240f1b842b5941c7424",
-         intel: "c3eff0f78c32f8bfd3c8d7a854f7f79f286d5f5f03c55d428217c5d79ef8eeee"
+  version "2.8.0"
+  sha256 arm:   "468a3db22e5d918e6ec5fe2af9cec8b6e6d1c99e54222dfd3afd532d7d57e562",
+         intel: "2af1cb6c2dcd5616a04446193bae9bcc88e6ead724e47e7248484c7fdc9f0695"
 
   url "https://github.com/heypandax/cc-pocket/releases/download/v#{version}/cc-pocket-daemon-#{version}-macos-#{arch}.tar.gz"
   name "CC Pocket daemon"
