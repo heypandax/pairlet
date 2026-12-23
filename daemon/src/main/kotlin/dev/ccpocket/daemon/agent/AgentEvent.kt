@@ -84,6 +84,10 @@ sealed interface AgentEvent {
         val isError: Boolean,
         val parentId: String? = null,
         val images: List<dev.ccpocket.protocol.ImageData> = emptyList(),
+        /** The result is only an ASYNC launch ack (root `tool_use_result {isAsync:true}` /
+         *  `status:"async_launched"`): current CLIs (probed 2.1.347) background a sub-agent by default,
+         *  with no `run_in_background` in its input. Its completion arrives later via `task_notification`. */
+        val asyncLaunch: Boolean = false,
     ) : AgentEvent
 
     /** a background task (e.g. a backgrounded shell) began; links task_id to its tool_use. */

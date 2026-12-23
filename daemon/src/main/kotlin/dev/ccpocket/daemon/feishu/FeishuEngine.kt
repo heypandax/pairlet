@@ -263,6 +263,9 @@ class FeishuEngine internal constructor(
         val atUser: String? = null,
     )
     private val replySlots = HashMap<String, ReplySlot>()
+    // convoId -> where its last turn reply went. ask() drops the slot once posted, but the CLI may still
+    // run an unprompted continuation turn after background sub-agents finish — that result goes here.
+    private val lastReplyTarget = LruMap<ReplySlot>(TOPIC_STATE_MAX)
 
     /**
      * 有界 LRU（#265）。话题化之后这几张表按「话题数」而不是「群数」增长，而会话是**故意**在 idle-reap 之后
@@ -285,6 +288,7 @@ class FeishuEngine internal constructor(
     private fun evictConversation(convoId: String) {
         sessionOf.remove(convoId)
         replySlots.remove(convoId)
+        lastReplyTarget.remove(convoId)
         pendingAsk.remove(convoId)
     }
 
@@ -1619,7 +1623,11 @@ class FeishuEngine internal constructor(
                 // Audit F3: the turn keeping it busy may be an EARLIER request whose ask() gave up waiting
                 // (NUDGE_MS + TURN_TIMEOUT_MS) and left its slot armed for the late result — hand that slot
                 // back before anything else, or its result never reaches the chat.
-                mutex.withLock { restoreDisplacedReplySlot(replySlots, convoId, slot, displacedSlot) }
+                val resultsComing = mutex.withLock {
+                    restoreDisplacedReplySlot(replySlots, convoId, slot, displacedSlot)
+                    convoId in lastReplyTarget
+                }
+                val followUp = if (resultsComing) "后台任务跑完后，结果会自动发到本话题。" else "请等它结束后重新发送。"
                 reply(
                     replyTo,
                     when {
@@ -1628,8 +1636,8 @@ class FeishuEngine internal constructor(
                         // A lone background shell/monitor no longer refuses (Conversation.hasGrantBlockingWork),
                         // so what remains is work that could still ask for permissions on its own.
                         !ownerBypass && !trusted && !reviewedAuto ->
-                            "⚠️ 已批准的请求未能启动：会话里还有未结束的任务（后台子 Agent 或待确认的操作）。请等它结束后重新发送。"
-                        else -> "⚠️ 这次请求未能启动：会话里还有未结束的任务（后台子 Agent 或待确认的操作）。请等它结束后重新发送。"
+                            "⚠️ 已批准的请求未能启动：会话里还有未结束的任务（后台子 Agent 或待确认的操作）。$followUp"
+                        else -> "⚠️ 这次请求未能启动：会话里还有未结束的任务（后台子 Agent 或待确认的操作）。$followUp"
                     },
                 )
                 return
@@ -1690,8 +1698,19 @@ class FeishuEngine internal constructor(
     /** Post a turn's final text to its group thread AT MOST ONCE — the inline caller and a late [onFrame]
      *  both try, and the loser no-ops, so an out-of-band approval never double-posts nor drops the reply. */
     private suspend fun postTurn(convoId: String, text: String) {
-        val slot = mutex.withLock { replySlots[convoId]?.takeIf { !it.done }?.also { it.done = true } } ?: return
+        val slot = mutex.withLock {
+            replySlots[convoId]?.takeIf { !it.done }?.also { it.done = true; lastReplyTarget[convoId] = it }
+        } ?: return
         // #284: 这里是轮次终态的唯一发帖口（成功文本 / ⚠️ 错误 / 空轮说明），所以 @ 只可能拼在这一帖上。
+        reply(slot.target, text, markdown = true, atUser = slot.atUser)
+    }
+
+    /** 后台任务结束后 CLI 自发续跑的那一轮：回到原请求的话题并 @ 原发起人。只发有文字的轮次；
+     *  错误帧也发，否则「承诺了汇总却没下文」会重演。 */
+    private suspend fun postContinuation(frame: TurnDone) {
+        val slot = mutex.withLock { lastReplyTarget[frame.convoId] } ?: return
+        val text = frame.error?.let { "⚠️ 后台任务续跑失败：$it" } ?: frame.finalText?.takeIf { it.isNotBlank() } ?: return
+        logLine("[turn] 后台任务续跑结果回帖（convo ${frame.convoId.take(8)}…）")
         reply(slot.target, text, markdown = true, atUser = slot.atUser)
     }
 
@@ -1841,8 +1860,19 @@ class FeishuEngine internal constructor(
                 val awaited = mutex.withLock { replySlots[frame.convoId]?.takeIf { !it.done }?.promptId }
                 val foreign = awaited != null &&
                     core.registry.promptFate(frame.convoId, awaited) != dev.ccpocket.daemon.conversation.PromptFate.CONSUMED
+                // 续跑轮：上一条请求的回复已经发出（槽位已清或 done）、没有 ask() 在等，这一帧是 CLI 在后台子 Agent /
+                // 后台任务结束后自发跑的续跑轮——模型当初承诺的「跑完后汇总」就在这里。以前它撞上 done 槽位被
+                // 静默丢弃，群里永远等不到结论。空文本（纯结算轮）照旧不发。
+                val continuation = !foreign && mutex.withLock {
+                    replySlots[frame.convoId]?.done != false && frame.convoId !in turnWaiters &&
+                        frame.convoId in lastReplyTarget
+                }
                 if (foreign) {
                     logLine("[turn] 忽略遗留轮次的终态帧：请求 ${awaited?.take(8)}… 尚未开始执行（convo ${frame.convoId.take(8)}…）")
+                } else if (continuation) {
+                    mutex.withLock { pendingAsk.remove(frame.convoId) }
+                    postContinuation(frame)
+                    scheduleRelease(frame.convoId)
                 } else {
                     mutex.withLock { turnWaiters.remove(frame.convoId) }?.complete(frame)
                     mutex.withLock { pendingAsk.remove(frame.convoId) }

@@ -230,4 +230,18 @@ class BackgroundJobRegistryTest {
         r.onTaskStarted("task-wf", toolUseId = null, description = "wf", taskType = "local_workflow", now = 5)
         assertTrue(r.hasRunningPermissionCapable())
     }
+
+    @Test
+    fun async_launched_subagent_stays_running_until_task_notification() {
+        val r = BackgroundJobRegistry()
+        val input = buildJsonObject { put("subagent_type", "general-purpose"); put("description", "review MR") }
+        assertTrue(r.onToolUse("a1", "Agent", input, now = 1))
+        // the launch ack must not settle it — the Feishu bridge reaped the CLI on this and killed the agents
+        assertFalse(r.onToolResult("a1", "Async agent launched successfully.", isError = false, now = 2, asyncLaunch = true))
+        assertTrue(r.hasRunning())
+        assertTrue(r.hasRunningPermissionCapable())
+        r.onTaskStarted("task1", "a1", "review MR", "local_agent", now = 3)
+        assertTrue(r.onTaskUpdated("task1", "completed", now = 4))
+        assertFalse(r.hasRunning())
+    }
 }

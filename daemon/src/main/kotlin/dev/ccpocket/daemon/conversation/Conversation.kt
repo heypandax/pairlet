@@ -402,6 +402,10 @@ class Conversation(
         val token: String,
         val grant: BridgeGrant,
         val processGeneration: Long,
+        /** The request's top-level result has passed, but background sub-agents/workflows IT launched are
+         *  still running (or their unprompted continuation is pending): they are part of the same request
+         *  and keep its authority. Ends when that work settles — see [carryOrRevokeActiveBridgeGrant]. */
+        val carried: Boolean = false,
     )
     private val pendingBridgeGrant = AtomicReference<PendingBridgeGrant?>(null)
     private val activeBridgeGrant = AtomicReference<ActiveBridgeGrant?>(null)
@@ -2115,6 +2119,9 @@ class Conversation(
             bridgeGrant = {
                 activeBridgeGrant.get()
                     ?.takeIf { it.processGeneration == launchGeneration }
+                    // a carried lease covers only the request's still-running background work and its
+                    // continuation; once both settled it grants nothing, even before anyone drops it
+                    ?.takeIf { !it.carried || hasGrantBlockingWork() }
                     ?.grant
                     ?: BridgeGrant.NONE
             },
@@ -2538,7 +2545,7 @@ class Conversation(
                         // every other ordinary tool gets a bare outcome RESULT (issue #380 live folding), which
                         // the ingress gates deliver only to clients that declared supportsToolOutcomes
                         if (!wasSubagent && !emitToolResultImages(ev)) emitToolOutcome(ev)
-                        if (jobs.onToolResult(ev.toolUseId, ev.content, ev.isError, System.currentTimeMillis())) {
+                        if (jobs.onToolResult(ev.toolUseId, ev.content, ev.isError, System.currentTimeMillis(), ev.asyncLaunch)) {
                             syncBackgroundWork()
                             emitJobs()
                         }
@@ -2669,10 +2676,11 @@ class Conversation(
                             continue
                         }
                         turnCompleted = true
-                        // Revoke only the ACTIVE lease. A grant staged for a later queued prompt must survive
+                        // End only the ACTIVE lease. A grant staged for a later queued prompt must survive
                         // a phantom/continuation result from the prior turn, but it still grants NOTHING until
-                        // that exact prompt's replay activates it below.
-                        revokeActiveBridgeGrant(generation)
+                        // that exact prompt's replay activates it below. Background sub-agents this request
+                        // launched keep its lease until they and their continuation settle.
+                        carryOrRevokeActiveBridgeGrant(generation)
                         if (backend.promptDelivery == AgentPromptDelivery.INITIAL_ARG_ONE_SHOT) {
                             settleInitialArgPrompt(generation)
                         }
@@ -3161,6 +3169,7 @@ class Conversation(
         if (hasGrantBlockingWork()) return false
         val token = java.util.UUID.randomUUID().toString()
         val armed = bridgeGrantLock.withLock {
+            dropSettledCarriedGrant()
             if (hasGrantBlockingWork() || activeBridgeGrant.get() != null || pendingBridgeGrant.get() != null) {
                 false
             } else {
@@ -3757,6 +3766,31 @@ class Conversation(
         }
     }
 
+    /** A top-level result ends the request's turn, but not necessarily the request: background sub-agents /
+     *  workflows it launched keep running and the CLI later continues on its own to report them. Those still
+     *  ask for permissions; revoking here sent every one of them to the owner's phone even in a /trust chat
+     *  (12-15 Feishu MR review). Grant activation refuses while earlier permission-capable work runs, so any
+     *  such job alive at this result was launched under THIS lease. Keep it (carried) until a result finds
+     *  none left; [dropSettledCarriedGrant] covers a continuation that never comes. */
+    private suspend fun carryOrRevokeActiveBridgeGrant(processGeneration: Long) = bridgeGrantLock.withLock {
+        val active = activeBridgeGrant.get()?.takeIf { it.processGeneration == processGeneration } ?: return@withLock
+        if (jobs.hasRunningPermissionCapable()) {
+            if (!active.carried) log.info("$convoId bridge grant carried: this request's background work is still running")
+            activeBridgeGrant.set(active.copy(carried = true))
+        } else {
+            activeBridgeGrant.set(null)
+        }
+    }
+
+    /** Caller holds [bridgeGrantLock]. A carried lease whose background work and continuation window have
+     *  all settled without a final result (grace lapsed) grants nothing further: drop it. */
+    private fun dropSettledCarriedGrant() {
+        if (activeBridgeGrant.get()?.carried == true && !hasGrantBlockingWork()) {
+            log.info("$convoId carried bridge grant ended: background work settled")
+            activeBridgeGrant.set(null)
+        }
+    }
+
     /** Revoke one hand-off without touching a newer lease that may have been staged after cancellation. */
     private suspend fun revokeBridgeGrantLease(token: String) = bridgeGrantLock.withLock {
         if (activeBridgeGrant.get()?.token == token) activeBridgeGrant.set(null)
@@ -3881,6 +3915,12 @@ class Conversation(
         val id = ev.toolUseId ?: return
         val run = synchronized(subagentRuns) {
             val run = subagentRuns[id] ?: return
+            if (ev.asyncLaunch && !ev.isError) {
+                // backgrounded by the CLI itself (see AgentEvent.ToolResult.asyncLaunch): keep the card
+                // running until task_notification brings the real outcome
+                if (!run.background) subagentRuns[id] = run.copy(background = true)
+                return
+            }
             if (run.background && !ev.isError) return
             subagentRuns.remove(id)
             run

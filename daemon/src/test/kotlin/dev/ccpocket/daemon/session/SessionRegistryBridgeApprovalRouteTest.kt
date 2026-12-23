@@ -584,7 +584,7 @@ class SessionRegistryBridgeApprovalRouteTest {
     }
 
     @Test
-    fun a_live_background_agent_blocks_the_next_trusted_grant_after_top_level_result() = runBlocking {
+    fun a_live_background_agent_blocks_the_next_grant_and_keeps_its_own_after_top_level_result() = runBlocking {
         val scope = CoroutineScope(Dispatchers.Default)
         val backend = BackgroundGrantBoundaryBackend()
         val approvals = ApprovalCoordinator(scope)
@@ -607,21 +607,11 @@ class SessionRegistryBridgeApprovalRouteTest {
                 "a top-level result must not mint B's full grant while A still has background work",
             )
             backend.releaseBackgroundControl.complete(Unit)
-            val ask = withTimeout(5_000) {
-                while (true) {
-                    frames.filterIsInstance<PermissionAsk>().lastOrNull()?.let { return@withTimeout it }
-                    delay(10)
-                }
-                error("unreachable")
-            }
-            assertEquals("background-a-control", ask.askId)
-            assertTrue(
-                backend.responses.none { it.first == ask.askId && it.second },
-                "A's background request must not borrow a later prompt's full authority",
-            )
-            approvals.onVerdict(PermissionVerdict(convoId, ask.askId, Decision.DENY))
-            withTimeout(5_000) { while (backend.responses.none { it.first == ask.askId }) delay(10) }
-            assertEquals(ask.askId to false, backend.responses.last())
+            // A's background Agent is part of request A: it runs under A's own carried lease (12-15 Feishu
+            // /trust chat sent every sub-agent command to the owner's phone). B was still refused above.
+            withTimeout(5_000) { while (backend.responses.none { it.first == "background-a-control" }) delay(10) }
+            assertEquals("background-a-control" to true, backend.responses.last())
+            assertTrue(frames.filterIsInstance<PermissionAsk>().none { it.askId == "background-a-control" })
         } finally {
             registry.closeAll()
             scope.cancel()
@@ -834,6 +824,139 @@ class SessionRegistryBridgeApprovalRouteTest {
                 pathScope = listOf(workdir),
             )
             assertFalse(registry.sendOwnerBypassBridgePrompt(SendPrompt(guest, "must not run")))
+        } finally {
+            registry.closeAll()
+            scope.cancel()
+        }
+    }
+
+    /** A launches an async Agent and reports its top-level result; the Agent asks for a tool, completes, the
+     *  CLI's unprompted continuation reports, and only then does a stray late request arrive. */
+    private class CarriedGrantBackend : AgentBackend {
+        val gateBgControl = CompletableDeferred<Unit>()
+        val gateFinish = CompletableDeferred<Unit>()
+        val gateLate = CompletableDeferred<Unit>()
+        val responses = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        val prompts = CopyOnWriteArrayList<String>()
+
+        override val kind = AgentKind.CLAUDE
+        override fun processBuilder(spec: AgentSpec): ProcessBuilder = ProcessBuilder(
+            "sh", "-c",
+            "printf '%s\\n' replay-a agent-tool agent-ack task-start result-a bg-control task-done result-cont late-control; sleep 30",
+        )
+        override suspend fun attach(io: AgentIo, spec: AgentSpec) {}
+        override suspend fun parse(line: String): List<AgentEvent> = when (line) {
+            "replay-a" -> listOf(AgentEvent.UserReplay("request A"))
+            "agent-tool" -> listOf(AgentEvent.AssistantToolUse(id = "agent-a", name = "Agent", input = buildJsonObject {}, parentId = null))
+            "agent-ack" -> listOf(AgentEvent.ToolResult("agent-a", "Async agent launched successfully.", isError = false, asyncLaunch = true))
+            "task-start" -> listOf(AgentEvent.BackgroundTaskStarted("task-a", "agent-a", "review", "local_agent"))
+            "result-a" -> listOf(AgentEvent.TurnResult("waiting for the reviewer", null, false))
+            "bg-control" -> {
+                gateBgControl.await()
+                listOf(AgentEvent.ControlRequest("bg-control", "mcp__remote__do", buildJsonObject {}))
+            }
+            "task-done" -> {
+                gateFinish.await()
+                listOf(AgentEvent.BackgroundTaskUpdated("task-a", "completed", toolUseId = "agent-a", summary = "ok"))
+            }
+            "result-cont" -> listOf(AgentEvent.TurnResult("review summary", null, false))
+            "late-control" -> {
+                gateLate.await()
+                listOf(AgentEvent.ControlRequest("late-control", "mcp__remote__do", buildJsonObject {}))
+            }
+            else -> emptyList()
+        }
+        override suspend fun sendPrompt(text: String, images: List<ImageData>) { prompts += text }
+        override suspend fun interrupt() {}
+        override suspend fun respondPermission(
+            askId: String,
+            allow: Boolean,
+            remember: Boolean,
+            originalInput: JsonObject?,
+            updatedInput: String?,
+            denyMessage: String?,
+        ) {
+            responses += askId to allow
+        }
+        override fun applySettings(mode: PermissionMode?, model: String?, effort: String?) = true
+        override suspend fun onProcessEnded(sessionId: String?) {}
+        override fun listSessions(workdir: String): List<SessionSummary> = emptyList()
+        override fun replayHistory(workdir: String, sessionId: String): List<HistoryMessage> = emptyList()
+        override fun resumeContextTokens(workdir: String, sessionId: String): Long? = null
+    }
+
+    @Test
+    fun a_carried_grant_covers_the_requests_background_agent_and_ends_with_its_continuation() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val backend = CarriedGrantBackend()
+        val approvals = ApprovalCoordinator(scope)
+        val registry = SessionRegistry(
+            scope,
+            backends = mapOf(AgentKind.CLAUDE to AgentBackendFactory { backend }),
+            approvals = approvals,
+        )
+        val workdir = Files.createTempDirectory("ccp-bridge-carried-grant").toString()
+        val frames = CopyOnWriteArrayList<Frame>()
+        try {
+            val convoId = registry.open(OpenSession(workdir), { frames += it }, origin = "feishu-bot")
+            assertTrue(registry.sendTrustedBridgePrompt(SendPrompt(convoId, "request A")))
+            withTimeout(5_000) { while (frames.none { it is dev.ccpocket.protocol.TurnDone }) delay(10) }
+
+            backend.gateBgControl.complete(Unit)
+            withTimeout(5_000) { while (backend.responses.none { it.first == "bg-control" }) delay(10) }
+            assertEquals("bg-control" to true, backend.responses.last(), "the background Agent runs under A's lease")
+
+            backend.gateFinish.complete(Unit)
+            withTimeout(5_000) { while (frames.filterIsInstance<dev.ccpocket.protocol.TurnDone>().size < 2) delay(10) }
+            assertEquals("review summary", frames.filterIsInstance<dev.ccpocket.protocol.TurnDone>().last().finalText)
+
+            // the continuation's result found no background work left: the lease is gone
+            backend.gateLate.complete(Unit)
+            val ask = withTimeout(5_000) {
+                while (true) {
+                    frames.filterIsInstance<PermissionAsk>().firstOrNull { it.askId == "late-control" }?.let { return@withTimeout it }
+                    delay(10)
+                }
+                error("unreachable")
+            }
+            assertTrue(backend.responses.none { it.first == ask.askId && it.second })
+            approvals.onVerdict(PermissionVerdict(convoId, ask.askId, Decision.DENY))
+            withTimeout(5_000) { while (backend.responses.none { it.first == ask.askId }) delay(10) }
+        } finally {
+            registry.closeAll()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun cancel_revokes_a_carried_grant_before_the_background_agent_asks() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val backend = CarriedGrantBackend()
+        val approvals = ApprovalCoordinator(scope)
+        val registry = SessionRegistry(
+            scope,
+            backends = mapOf(AgentKind.CLAUDE to AgentBackendFactory { backend }),
+            approvals = approvals,
+        )
+        val workdir = Files.createTempDirectory("ccp-bridge-carried-cancel").toString()
+        val frames = CopyOnWriteArrayList<Frame>()
+        try {
+            val convoId = registry.open(OpenSession(workdir), { frames += it }, origin = "feishu-bot")
+            assertTrue(registry.sendTrustedBridgePrompt(SendPrompt(convoId, "request A")))
+            withTimeout(5_000) { while (frames.none { it is dev.ccpocket.protocol.TurnDone }) delay(10) }
+
+            registry.cancelTurn(CancelTurn(convoId))
+            backend.gateBgControl.complete(Unit)
+            val ask = withTimeout(5_000) {
+                while (true) {
+                    frames.filterIsInstance<PermissionAsk>().firstOrNull { it.askId == "bg-control" }?.let { return@withTimeout it }
+                    delay(10)
+                }
+                error("unreachable")
+            }
+            assertTrue(backend.responses.none { it.first == ask.askId && it.second }, "stop is a hard boundary")
+            approvals.onVerdict(PermissionVerdict(convoId, ask.askId, Decision.DENY))
+            withTimeout(5_000) { while (backend.responses.none { it.first == ask.askId }) delay(10) }
         } finally {
             registry.closeAll()
             scope.cancel()

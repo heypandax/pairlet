@@ -385,7 +385,7 @@ class FeishuCommands(
                 effective?.mode == FeishuTrustMode.TRUSTED || effective?.mode == FeishuTrustMode.FULL_AUTO -> {
                     appendLine("模式：完全信任 —— 机主已授权本群在该项目中直接执行；每条请求获得整轮 full 权限，不经 Guardian，也不逐工具询问。")
                     appendLine("能力：可运行未被确定性规则拦截的 Bash、MCP、网络工具和子代理，可能访问项目外数据或向外发送数据。")
-                    appendLine("仍会询问：需要人类作答或确认的交互工具。已开始的一轮不会因 /untrust 被中途撤销。")
+                    appendLine("授权覆盖到这一轮派出的后台子代理跑完、汇总回帖为止。仍会询问：需要人类作答或确认的交互工具。已开始的请求不会因 /untrust 被中途撤销。")
                     appendLine("机主可随时发 /untrust，撤销后从下一条请求生效。")
                 }
                 effective?.mode == FeishuTrustMode.REVIEWED -> {
@@ -442,7 +442,7 @@ class FeishuCommands(
 
         val TRUST_WARNING = """
             ⚠️ 完全信任不是沙箱。此命令尚未开启任何状态。
-            开启后，本群对当前项目的每条请求都不经 Guardian，并获得整轮 full 权限：可运行未被确定性规则拦截的 Bash、MCP、网络工具和子代理，不再逐工具询问。
+            开启后，本群对当前项目的每条请求都不经 Guardian，并获得整轮 full 权限（含这一轮派出的后台子代理，直到它们跑完并汇总）：可运行未被确定性规则拦截的 Bash、MCP、网络工具和子代理，不再逐工具询问。
             Shell、MCP、网络工具和子代理可能访问项目外数据或向外发送数据；未来未识别工具及需要人类作答或确认的交互工具仍会询问。
             ⚠️ 授权范围不止于「这一轮」：受信请求可以写入 .git/hooks、.claude/、CLAUDE.md、.envrc 等位置，这些内容会在你之后的会话或终端里自动执行。它们一旦落盘就不随 /untrust 失效——撤销收回的是后续请求的权限，收不回已经写进项目里的东西。
 

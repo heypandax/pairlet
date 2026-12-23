@@ -145,6 +145,13 @@ object StreamParser {
             // so the Conversation's unconsumed-prompt ledger can settle the matching entry (issue #122)
             ?: return if ((root["isSynthetic"] as? JsonPrimitive)?.booleanOrNull == true) emptyList()
             else listOf(AgentEvent.UserReplay(text = (rawContent as? JsonPrimitive)?.contentOrNull, parentId = parentId))
+        val rootResult = root["tool_use_result"] as? JsonObject
+        // a sub-agent the CLI backgrounded on its own (2.1.347: `Agent` without run_in_background) — the
+        // tool_result is only "Async agent launched", never the report. Only meaningful for a lone result.
+        val asyncLaunch = rootResult != null && (
+            (rootResult["isAsync"] as? JsonPrimitive)?.booleanOrNull == true ||
+                rootResult.str("status") == "async_launched"
+            )
         val results = content.mapNotNull { el ->
             val block = el as? JsonObject ?: return@mapNotNull null
             if (block.str("type") != "tool_result") return@mapNotNull null
@@ -157,12 +164,13 @@ object StreamParser {
                 // used to drop these on the floor, so the phone saw a bare "Read"/"browser_take_
                 // screenshot" row for a call whose entire product was a picture
                 images = toolResultImages(block["content"]),
+                asyncLaunch = asyncLaunch && content.size == 1,
             )
         }
         // a Workflow tool's async-launch ack: the run id ONLY reaches the live stream via this
         // root-level tool_use_result (`{taskType:"local_workflow", runId, taskId, workflowName}`,
         // probed 2.1.206) — surface it so the tracker can tie the chat card to the run (issue #106)
-        val launch = (root["tool_use_result"] as? JsonObject)
+        val launch = rootResult
             ?.takeIf { it.str("taskType") == "local_workflow" }
             ?.let { r ->
                 r.str("runId")?.let { runId ->

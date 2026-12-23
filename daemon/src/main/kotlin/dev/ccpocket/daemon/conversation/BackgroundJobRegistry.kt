@@ -36,7 +36,7 @@ class BackgroundJobRegistry {
         var lastUpdate: Long,
         // launched with run_in_background (bg Bash always; a sub-agent can be too): its tool_result is
         // only the launch ack — completion arrives via the system task_* events instead
-        val background: Boolean = false,
+        var background: Boolean = false,
         // A plain shell process (bg Bash / Monitor) that the model already authorized at launch: once
         // running it can only print, never send another tool-permission request. Anything we cannot
         // positively classify (sub-agents, workflows, an unknown task_type) is NOT inert.
@@ -89,12 +89,16 @@ class BackgroundJobRegistry {
 
     /** A tool_result crossed the stream. Completes a synchronous Task/Monitor; a backgrounded job's
      *  result only marks "started" (bg Bash always, a run_in_background sub-agent too). */
-    fun onToolResult(toolUseId: String?, content: String?, isError: Boolean, now: Long): Boolean =
-        synchronized(this) { onToolResultLocked(toolUseId, content, isError, now) }
+    fun onToolResult(toolUseId: String?, content: String?, isError: Boolean, now: Long, asyncLaunch: Boolean = false): Boolean =
+        synchronized(this) { onToolResultLocked(toolUseId, content, isError, now, asyncLaunch) }
 
-    private fun onToolResultLocked(toolUseId: String?, content: String?, isError: Boolean, now: Long): Boolean {
+    private fun onToolResultLocked(toolUseId: String?, content: String?, isError: Boolean, now: Long, asyncLaunch: Boolean): Boolean {
         val job = jobs[toolUseId] ?: return false
         job.lastUpdate = now
+        // CLI 2.1.347 backgrounds a sub-agent by default without run_in_background in its input: the
+        // launch ack is the first place we learn it. Settling it DONE here made the conversation look idle
+        // while the sub-agents ran, and the Feishu bridge's release then killed them seconds later.
+        if (asyncLaunch && !isError && job.kind == JobKind.SUBAGENT && job.status == JobStatus.RUNNING) job.background = true
         if (job.background) {
             // a backgrounded job reports "started" here and finishes later via a system task_* event — so a
             // success result is NOT terminal. But an ERROR result means the launch never backgrounded: that

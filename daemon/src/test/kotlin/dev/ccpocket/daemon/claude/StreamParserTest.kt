@@ -289,4 +289,14 @@ class StreamParserTest {
         )
         assertTrue(evs.none { it is AgentEvent.WorkflowLaunched })
     }
+
+    @Test
+    fun agent_async_launch_ack_is_flagged() {
+        // CLI 2.1.347: Agent without run_in_background still runs async; the root tool_use_result says so
+        val line = """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"a1"}}"""
+        val ev = assertIs<AgentEvent.ToolResult>(StreamParser.parse(line).single())
+        assertTrue(ev.asyncLaunch)
+        val sync = """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_b","content":"report"}]},"tool_use_result":{"status":"completed"}}"""
+        assertEquals(false, assertIs<AgentEvent.ToolResult>(StreamParser.parse(sync).single()).asyncLaunch)
+    }
 }

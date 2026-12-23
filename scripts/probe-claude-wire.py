@@ -1111,6 +1111,62 @@ def scenario_thinkingflag() -> bool:
     return ok
 
 
+def scenario_asyncagent() -> bool:
+    print("── asyncagent：Agent 不带 run_in_background 也被默认异步启动（飞书桥接 12-15 误回收）──")
+    # 2.1.347 起子 agent 默认后台跑：输入里没有 run_in_background，主链 tool_result 只是
+    # "Async agent launched"，根级 tool_use_result 带 isAsync/status=async_launched。daemon 依赖：
+    # ① 这个标记存在（否则启动回执被当成完成，会话被判空闲回收，子 agent 被连坐杀掉）；
+    # ② task_started 的 tool_use_id 指回该 tool_use、task_notification 以同一 task_id 报 completed；
+    # ③ 完成后 CLI 无输入自动续 turn（飞书桥接把这一轮的汇总回帖到原话题）。
+    p = Probe(["--permission-mode", "bypassPermissions"])
+    try:
+        p.send("Use the Agent tool (subagent_type: general-purpose, description: 'add two numbers') "
+               "with the prompt: 'Use the Bash tool to run: sleep 8 && expr 2 + 3 - then reply with the number only.' "
+               "Pass only subagent_type, description and prompt. When the agent's result is available, reply with exactly: SUM=<number>.")
+        if not p.wait_for("result", timeout=180):
+            return check("first result", False, "no result within 180s")
+        uses = [c for j in p.raw
+                if j.get("type") == "assistant" and j.get("parent_tool_use_id") is None
+                for c in j.get("message", {}).get("content", [])
+                if c.get("type") == "tool_use" and c.get("name") in ("Task", "Agent")]
+        if not check("main-chain Agent tool_use", bool(uses), uses[0].get("name") if uses else "none"):
+            return False
+        tid = uses[0].get("id")
+        bg_flag = (uses[0].get("input") or {}).get("run_in_background", "<omitted>")
+        acks = [j.get("tool_use_result") for j in p.raw
+                if j.get("type") == "user" and j.get("parent_tool_use_id") is None
+                and any(isinstance(c, dict) and c.get("tool_use_id") == tid
+                        for c in j.get("message", {}).get("content", []))]
+        ack = acks[0] if acks and isinstance(acks[0], dict) else {}
+        is_async = ack.get("isAsync") is True or ack.get("status") == "async_launched"
+        if not is_async:
+            # 同步跑完了：旧行为，daemon 的 tool_result=完成 路径照旧成立，这里不算漂移
+            return check("sync sub-agent (legacy path)", True, f"run_in_background={bg_flag}, ack={json.dumps(ack)[:80]}")
+        ok = check("async launch flagged on root tool_use_result", True,
+                   f"run_in_background={bg_flag}, status={ack.get('status')}")
+        # 等完成事件与自动续 turn（此后不再发送任何输入）
+        end = time.time() + 180
+        while time.time() < end and not ("SUM=5" in " ".join(e[2] for e in p.of("result")) or
+                                         "SUM=5" in " ".join(e[2] for e in p.of("assistant_text"))):
+            time.sleep(0.5)
+        time.sleep(1)
+        started = [j for j in p.raw if j.get("type") == "system" and j.get("subtype") == "task_started"
+                   and j.get("tool_use_id") == tid]
+        ok &= check("task_started links back to the Agent tool_use", bool(started),
+                    f"task_id={started[0].get('task_id') if started else None} type={started[0].get('task_type') if started else None}")
+        task_ids = {j.get("task_id") for j in started}
+        done = [j for j in p.raw if j.get("type") == "system" and j.get("task_id") in task_ids and (
+            (j.get("subtype") == "task_notification" and j.get("status") == "completed") or
+            (j.get("subtype") == "task_updated" and (j.get("patch") or {}).get("status") == "completed"))]
+        ok &= check("completion task_* event with the same task_id", bool(done), f"{len(done)} event(s)")
+        ok &= check("unprompted follow-up turn delivers the result",
+                    "SUM=5" in " ".join(e[2] for e in p.of("result") + p.of("assistant_text")),
+                    f"{len(p.of('result'))} result(s)")
+        return ok
+    finally:
+        p.kill()
+
+
 def main():
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
     version = subprocess.run([CLAUDE, "--version"], capture_output=True, text=True).stdout.strip()
@@ -1122,7 +1178,7 @@ def main():
         "scope": scenario_scope, "scope_acceptedits": scenario_scope_acceptedits,
         "settingsources": scenario_settingsources, "cleanroom": scenario_cleanroom,
         "entrypoint": scenario_entrypoint, "rewind": scenario_rewind,
-        "thinkingflag": scenario_thinkingflag,
+        "thinkingflag": scenario_thinkingflag, "asyncagent": scenario_asyncagent,
     }
     run = scenarios.values() if which == "all" else [scenarios[which]]
     results = [fn() for fn in run]
