@@ -23,9 +23,37 @@ object SyntheticAttribution {
         RegexOption.IGNORE_CASE,
     )
 
+    // Anthropic's safeguards refusing the prompt ("API Error: Opus 5.5's safeguards flagged this
+    // message …", apiRefusalCategory like reasoning_extraction). Its text also starts with "API Error",
+    // so it must be checked BEFORE [API_FAILURE] — otherwise a content refusal is reported as a gateway
+    // outage and the user keeps retrying the same flagged session.
+    private val SAFEGUARD_REFUSAL = Regex(
+        "safeguards? flagged|safety classifier|usage policy|legal/aup",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** True when the placeholder is a safeguards refusal of the prompt, not a transport failure. */
+    fun looksLikeSafeguardRefusal(placeholder: String?): Boolean =
+        !placeholder.isNullOrBlank() && SAFEGUARD_REFUSAL.containsMatchIn(placeholder)
+
     /** True when the placeholder text carries an explicit upstream API / gateway failure signal. */
     fun looksLikeApiFailure(placeholder: String?): Boolean =
-        !placeholder.isNullOrBlank() && API_FAILURE.containsMatchIn(placeholder)
+        !placeholder.isNullOrBlank() && !looksLikeSafeguardRefusal(placeholder) &&
+            API_FAILURE.containsMatchIn(placeholder)
+
+    /**
+     * The full user-facing error for a synthetic placeholder turn. A safeguards refusal quotes the
+     * CLI's own explanation (it already says what to do); everything else keeps the
+     * "API request failed" headline plus [attribution].
+     */
+    fun describe(placeholder: String?): String =
+        if (looksLikeSafeguardRefusal(placeholder)) {
+            "The request was refused by Anthropic's safeguards (not a network or gateway failure). " +
+                "Retrying in this session will likely be refused again — start a new session.\n\n" +
+                placeholder!!.trim().take(600)
+        } else {
+            "API request failed — the agent wrote a placeholder, not a real reply. " + attribution(placeholder)
+        }
 
     /**
      * The attribution clause that follows "the agent wrote a placeholder, not a real reply." — a

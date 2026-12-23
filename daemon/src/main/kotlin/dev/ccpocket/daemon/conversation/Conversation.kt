@@ -2736,9 +2736,8 @@ class Conversation(
                             interrupted -> null // ended because the user asked, not because anything failed
                             // issue #208: attribute by evidence — a placeholder carrying an upstream
                             // gateway/5xx signal is an API-link failure, not a blown context window.
-                            synthetic ->
-                                "API request failed — the agent wrote a placeholder, not a real reply. " +
-                                    dev.ccpocket.protocol.SyntheticAttribution.attribution(syntheticText)
+                            // a safeguards refusal also arrives as a placeholder — describe() words it apart
+                            synthetic -> dev.ccpocket.protocol.SyntheticAttribution.describe(syntheticText)
                             ev.isError -> ev.finalText?.takeIf { it.isNotBlank() }?.take(300) ?: "turn failed"
                             else -> null
                         }

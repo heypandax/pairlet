@@ -40,4 +40,23 @@ class SyntheticAttributionTest {
         assertFalse(SyntheticAttribution.looksLikeApiFailure(null))
         assertFalse(SyntheticAttribution.looksLikeApiFailure("   "))
     }
+
+    @Test
+    fun safeguards_refusal_is_not_read_as_a_gateway_failure() {
+        // 2026-12-14 Feishu bridge: apiRefusalCategory=reasoning_extraction was shown as "upstream failure"
+        val placeholder = "API Error: Opus 5.5's safeguards flagged this message " +
+            "(https://www.anthropic.com/legal/aup).\n\nIt looked like a request for Claude's internal reasoning."
+        assertTrue(SyntheticAttribution.looksLikeSafeguardRefusal(placeholder))
+        assertFalse(SyntheticAttribution.looksLikeApiFailure(placeholder))
+        val text = SyntheticAttribution.describe(placeholder)
+        assertTrue("safeguards" in text && "new session" in text)
+        assertFalse("upstream" in text, "a refusal must not be blamed on the gateway")
+    }
+
+    @Test
+    fun describe_keeps_the_api_failure_headline_for_gateway_errors() {
+        val text = SyntheticAttribution.describe("API Error: 502 Bad Gateway")
+        assertTrue(text.startsWith("API request failed"))
+        assertTrue("upstream" in text)
+    }
 }

@@ -412,9 +412,9 @@ internal fun historyItem(h: HistoryMessage): ChatItem = when (h.role) {
     // an upstream gateway/5xx signal stops blaming context (issue #208).
     ChatRole.ASSISTANT -> if (h.error) {
         ChatItem.Sys(
-            "API request failed — the agent wrote a placeholder, not a real reply. " +
-                dev.ccpocket.protocol.SyntheticAttribution.attribution(h.text) +
-                "\n\nplaceholder reply: ${h.text}",
+            dev.ccpocket.protocol.SyntheticAttribution.describe(h.text) +
+                (if (dev.ccpocket.protocol.SyntheticAttribution.looksLikeSafeguardRefusal(h.text)) ""
+                else "\n\nplaceholder reply: ${h.text}"),
         )
     } else {
         ChatItem.Assistant(h.text)
