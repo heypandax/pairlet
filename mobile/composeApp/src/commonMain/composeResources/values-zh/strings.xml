@@ -721,6 +721,11 @@
     <string name="html_preview">预览</string>
     <string name="html_source">源码</string>
     <string name="html_preview_failed">网页预览暂不可用，已显示源码。</string>
+    <string name="mermaid_diagram">图表</string>
+    <string name="mermaid_source">源码</string>
+    <string name="mermaid_invalid">图表语法有误，已显示源码。</string>
+    <string name="mermaid_unavailable">这张图暂时画不出来，已显示源码。</string>
+    <string name="mermaid_open">Mermaid 图表，点按放大</string>
     <string name="diff_truncated">改动已截断——仅显示前 %1$d KB</string>
     <string name="diff_stale_title">逐行改动需要更新 daemon</string>
     <string name="diff_stale_hint">在电脑上运行更新命令</string>

@@ -721,6 +721,11 @@
     <string name="html_preview">Preview</string>
     <string name="html_source">Source</string>
     <string name="html_preview_failed">Web preview is unavailable. Showing the source instead.</string>
+    <string name="mermaid_diagram">Diagram</string>
+    <string name="mermaid_source">Source</string>
+    <string name="mermaid_invalid">Diagram syntax error. Showing the source instead.</string>
+    <string name="mermaid_unavailable">Can’t draw this diagram here. Showing the source instead.</string>
+    <string name="mermaid_open">Mermaid diagram, tap to enlarge</string>
     <string name="diff_truncated">Diff truncated — showing the first %1$d KB</string>
     <string name="diff_stale_title">Line-level diffs need a newer daemon</string>
     <string name="diff_stale_hint">Run the update command on your computer</string>

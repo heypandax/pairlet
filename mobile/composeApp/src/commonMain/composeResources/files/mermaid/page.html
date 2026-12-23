@@ -1,0 +1,74 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+</head><body>
+<script>/*MERMAID_LIB*/</script>
+<script>
+// The host starts a job with pocketRender(...) and polls pocketTake(id): none of the three web engines
+// can hand a promise back to Kotlin in the same way, but all of them can return a string.
+var pocketJobs = {};
+
+function pocketRender(id, request) {
+  pocketJobs = {}; // one job at a time; a job the host gave up on must not pile up here
+  pocketJobs[id] = null;
+  pocketDraw(id, request).then(
+    function (r) { if (id in pocketJobs) pocketJobs[id] = JSON.stringify(r); },
+    function (e) {
+      if (id in pocketJobs) pocketJobs[id] = JSON.stringify({ stage: (e && e.pocketStage) || 'render', error: String((e && e.message) || e) });
+    });
+  return 'started';
+}
+
+function pocketTake(id) {
+  var r = pocketJobs[id];
+  if (!r) return null;
+  delete pocketJobs[id];
+  return r;
+}
+
+async function pocketDraw(id, request) {
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    htmlLabels: false,
+    suppressErrorRendering: true,
+    theme: 'base',
+    themeVariables: Object.assign({ darkMode: request.dark }, request.theme),
+    fontFamily: request.fontFamily,
+    // the source is untrusted: its %%{init}%% directive may restyle the diagram, not loosen these
+    secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'suppressErrorRendering', 'htmlLabels'],
+  });
+  try {
+    await mermaid.parse(request.code);
+  } catch (e) {
+    throw Object.assign(new Error(String((e && e.message) || e)), { pocketStage: 'parse' });
+  }
+  const svg = (await mermaid.render('pocket-' + id, request.code)).svg;
+  // the HTML parser accepts what mermaid emits; an <img> needs strict XML, so serialize it again
+  const el = new DOMParser().parseFromString(svg, 'text/html').querySelector('svg');
+  const box = (el.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  const width = Math.ceil(box[2]), height = Math.ceil(box[3]);
+  if (!(width > 0 && height > 0)) throw new Error('empty diagram');
+  el.setAttribute('width', width);
+  el.setAttribute('height', height);
+  el.style.maxWidth = '';
+  const xml = new XMLSerializer().serializeToString(el);
+  const image = new Image();
+  await new Promise(function (resolve, reject) {
+    image.onload = resolve;
+    image.onerror = function () { reject(new Error('svg image failed to load')); };
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+  });
+  // sharp when zoomed, but bounded: the decoded bitmap costs 4 bytes a pixel in the app
+  const scale = Math.min(3, request.maxSide / Math.max(width, height), Math.sqrt(request.maxPixels / (width * height)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const g = canvas.getContext('2d');
+  g.fillStyle = request.theme.background;
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return { width: width, height: height, png: canvas.toDataURL('image/png').split(',')[1] };
+}
+</script>
+</body></html>

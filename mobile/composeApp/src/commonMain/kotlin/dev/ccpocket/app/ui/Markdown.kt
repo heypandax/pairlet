@@ -71,6 +71,8 @@ import dev.ccpocket.app.resources.*
 import dev.ccpocket.app.theme.LocalFontScale
 import dev.ccpocket.app.theme.Tok
 import dev.ccpocket.app.theme.tightCenter
+import dev.ccpocket.app.ui.mermaid.MermaidBlock
+import dev.ccpocket.app.ui.mermaid.isMermaidLang
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
@@ -254,7 +256,8 @@ fun MarkdownText(text: String, color: Color) {
 private fun MdBlocks(blocks: List<MdBlock>, color: Color, quoteDepth: Int = 0) {
     blocks.forEach { block ->
         when (block) {
-            is MdBlock.Code -> CodeBlock(block.code, block.lang, block.closed)
+            // an open fence is still streaming: half a diagram doesn't parse, so it reads as code until it closes
+            is MdBlock.Code -> if (block.closed && isMermaidLang(block.lang)) MermaidBlock(block.code) else CodeBlock(block.code, block.lang, block.closed)
             is MdBlock.Table -> TableBlock(block, color)
             is MdBlock.Quote -> QuoteBlock(block, quoteDepth)
             is MdBlock.Lines -> block.lines.forEach { MdLine(it, color) }
@@ -444,6 +447,7 @@ fun CopyChip(text: String, modifier: Modifier = Modifier) {
     Text(
         stringResource(if (copied) Res.string.code_copied else Res.string.code_copy),
         color = if (copied) Tok.ok else Tok.muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp * LocalFontScale.current,
+        style = tightCenter(10.5.sp * LocalFontScale.current),
         modifier = modifier.clip(RoundedCornerShape(5.dp))
             .clickable { copy(text) }
             .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -453,31 +457,43 @@ fun CopyChip(text: String, modifier: Modifier = Modifier) {
 /** Fenced block per the design: hairline container, surface header (language + copy), mono body. */
 @Composable
 private fun CodeBlock(code: String, lang: String?, closed: Boolean = true) {
+    FenceFrame(lang ?: "code", code) { CodeBody(code, lang, closed) }
+}
+
+/** The container every fenced block shares; [actions] sit left of the copy chip, which takes [code] verbatim. */
+@Composable
+internal fun FenceFrame(label: String, code: String, actions: @Composable () -> Unit = {}, body: @Composable () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
-    val scale = LocalFontScale.current
     Column(Modifier.fillMaxWidth().clip(shape).background(Tok.base).border(1.dp, Tok.hair, shape)) {
         Row(
             Modifier.fillMaxWidth().background(Tok.surface).padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(lang ?: "code", color = Tok.muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp * scale, modifier = Modifier.weight(1f))
+            val size = 10.5.sp * LocalFontScale.current
+            Text(label, color = Tok.muted, fontFamily = FontFamily.Monospace, fontSize = size, style = tightCenter(size), modifier = Modifier.weight(1f))
+            actions()
             CopyChip(code)
         }
-        // Syntax-highlighted body when the fence names a language we know (issue #51). A still-OPEN
-        // fence is the block being streamed: its `code` grows every chunk, so remember() can't cache
-        // it and each append would re-tokenize the whole tail from scratch (O(n²) over the block's
-        // growth, on the composition thread) — stay plain until the closing fence lands.
-        // Trade-off: a highlighted block drops pathLinked()'s clickable file paths/URLs — token spans
-        // and link spans would fight over the same ranges, and a clickable path inside real code is
-        // rarely worth the collision. Blocks that stay plain (no/unknown lang) keep the linkified pipeline.
-        val highlighted = remember(code, lang, closed) { if (closed) highlightCodeOrNull(code, lang) else null }
-        Text(
-            highlighted ?: pathLinked(code), color = Tok.tx2, fontFamily = FontFamily.Monospace, fontSize = 12.sp * scale,
-            // Wrap to the message width without adding line breaks to the copied source.
-            modifier = Modifier.fillMaxWidth().padding(10.dp),
-            softWrap = true,
-        )
+        body()
     }
+}
+
+@Composable
+internal fun CodeBody(code: String, lang: String?, closed: Boolean = true) {
+    // Syntax-highlighted body when the fence names a language we know (issue #51). A still-OPEN
+    // fence is the block being streamed: its `code` grows every chunk, so remember() can't cache
+    // it and each append would re-tokenize the whole tail from scratch (O(n²) over the block's
+    // growth, on the composition thread) — stay plain until the closing fence lands.
+    // Trade-off: a highlighted block drops pathLinked()'s clickable file paths/URLs — token spans
+    // and link spans would fight over the same ranges, and a clickable path inside real code is
+    // rarely worth the collision. Blocks that stay plain (no/unknown lang) keep the linkified pipeline.
+    val highlighted = remember(code, lang, closed) { if (closed) highlightCodeOrNull(code, lang) else null }
+    Text(
+        highlighted ?: pathLinked(code), color = Tok.tx2, fontFamily = FontFamily.Monospace, fontSize = 12.sp * LocalFontScale.current,
+        // Wrap to the message width without adding line breaks to the copied source.
+        modifier = Modifier.fillMaxWidth().padding(10.dp),
+        softWrap = true,
+    )
 }
 
 /**
