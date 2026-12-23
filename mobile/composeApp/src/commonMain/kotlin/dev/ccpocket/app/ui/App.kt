@@ -266,6 +266,12 @@ import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun App(scope: CoroutineScope) {
+/** A back gesture can beat the debounced save. Use the same session key as the editor on reopen. */
+internal fun PocketRepository.backFromChat(text: String? = composerProbe?.invoke()?.text) {
+    if (text != null) saveDraft(composerKey(), text)
+    backToBrowse()
+}
+
     val brandTransition = remember {
         dev.ccpocket.app.brand.BrandTransition(
             dev.ccpocket.app.secure.SecureStore::getString, dev.ccpocket.app.secure.SecureStore::putString,
@@ -341,11 +347,7 @@ fun App(scope: CoroutineScope) {
     dev.ccpocket.app.SystemBackHandler(
         enabled = repo.sessionActive.value && (repo.convoId.value != null || repo.sessionsDir.value != null),
     ) {
-        if (repo.convoId.value != null) {
-            // same as the chat header's ←: a swipe-back must not drop what is typed in the composer
-            repo.composerProbe?.invoke()?.let { repo.saveDraft(repo.workdir.value, it.text) }
-            repo.backToBrowse()
-        } else repo.backToDirectories()
+        if (repo.convoId.value != null) repo.backFromChat() else repo.backToDirectories()
     }
     // registered after the content handler so it wins (LIFO) while a fleet overlay is up
     dev.ccpocket.app.SystemBackHandler(enabled = fleetOpen || inboxOpen) {
@@ -3073,7 +3075,7 @@ internal fun ChatScreen( // internal: rendered offscreen by ShowcaseRender (mark
                 workdir = repo.workdir.value,
                 expanded = contextExpanded,
                 onToggleContext = { contextExpanded = !contextExpanded },
-                onBack = { repo.saveDraft(repo.workdir.value, composer.text); repo.backToBrowse() },
+                onBack = { repo.backFromChat(composer.text) },
                 onSessionInfo = { showSessionInfo = true },
                 // Chat Rhythm v1: the expanded facts float over the stream (drawn in the list's box below)
                 // instead of pushing it down — at 320pt and large type the inline region left no transcript

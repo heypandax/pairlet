@@ -168,6 +168,27 @@ class VoiceComposerHooksUiTest {
     }
 
     @Test
+    fun backBeforeDebounceSavesOnlyTheCurrentSessionDraft() = chat(send = false) { rig ->
+        field().performTextInput("unsent draft")
+        advanceFrameAndWait()
+        assertEquals("", rig.repo.draftFor(session))
+        runOnIdle {
+            rig.repo.backFromChat()
+            rig.mounted.value = false
+        }
+        advanceFrameAndWait()
+        assertNull(rig.repo.convoId.value)
+        assertEquals("unsent draft", rig.repo.draftFor(session))
+        assertEquals("", rig.repo.draftFor(DIR))
+        runOnIdle {
+            rig.repo.receiveForTest(SessionLive("reopened", DIR, sessionId = session, agent = AgentKind.CLAUDE))
+            rig.mounted.value = true
+        }
+        advanceFrameAndWait()
+        field().assertTextEquals("unsent draft")
+    }
+
+    @Test
     fun aDraftMakesTheBarOneThatCannotSend() = chat { rig ->
         field().performTextInput("a draft")
         advanceFrameAndWait()
